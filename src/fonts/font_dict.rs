@@ -1863,27 +1863,27 @@ impl FontInfo {
         let cid_default_width = dw_value.unwrap_or(1000.0);
 
         // Parse /W array (CID widths) - PDF Spec Section 9.7.4.3
-        // Resolve /W reference if needed before parsing (common for large arrays)
-        let resolved_cidfont_dict = if let Some(w_obj) = cidfont_dict.get("W") {
-            if let Some(r) = w_obj.as_reference() {
-                match doc.load_object(r) {
+        // ── pdf_manipulator patch: /W and /W2 are resolved to the numbers inside their sub-arrays ──
+        // Any element of /W or /W2 may be an indirect object (§7.3.10): the
+        // array itself, a `c [w1 w2 …]` sub-array, or a number in it. The dart
+        // `pdf` package writes `/W [0 9 0 R]`. An element left as a reference
+        // is skipped, every glyph takes /DW, and the words' boxes overlap so no
+        // gap between them reads as a space. Three levels reach the numbers.
+        let mut metrics_dict = cidfont_dict.clone();
+        for key in ["W", "W2"] {
+            if let Some(obj) = cidfont_dict.get(key) {
+                match doc.resolve_references(obj, 3) {
                     Ok(resolved) => {
-                        let mut dict_clone = cidfont_dict.clone();
-                        dict_clone.insert("W".to_string(), resolved);
-                        std::borrow::Cow::Owned(dict_clone)
+                        metrics_dict.insert(key.to_string(), resolved);
                     },
                     Err(e) => {
-                        log::warn!("Font '{}': Failed to resolve /W reference: {}", base_font, e);
-                        std::borrow::Cow::Borrowed(cidfont_dict)
+                        log::warn!("Font '{}': Failed to resolve /{}: {}", base_font, key, e);
                     },
                 }
-            } else {
-                std::borrow::Cow::Borrowed(cidfont_dict)
             }
-        } else {
-            std::borrow::Cow::Borrowed(cidfont_dict)
-        };
-        let cid_widths = Self::parse_cid_widths(&resolved_cidfont_dict, base_font);
+        }
+        // ── end pdf_manipulator patch ──
+        let cid_widths = Self::parse_cid_widths(&metrics_dict, base_font);
 
         if cid_widths.is_some() {
             log::debug!(
@@ -1897,27 +1897,8 @@ impl FontInfo {
         // Parse /W2 (per-CID vertical metrics) and /DW2 (default vertical
         // metrics) — ISO 32000-1 §9.7.4.3. Most fonts ship horizontal-only;
         // when /W2 is absent the per-CID HashMap is never allocated.
-        let resolved_for_w2 = if let Some(w2_obj) = cidfont_dict.get("W2") {
-            if let Some(r) = w2_obj.as_reference() {
-                match doc.load_object(r) {
-                    Ok(resolved) => {
-                        let mut dict_clone = resolved_cidfont_dict.clone().into_owned();
-                        dict_clone.insert("W2".to_string(), resolved);
-                        std::borrow::Cow::Owned(dict_clone)
-                    },
-                    Err(e) => {
-                        log::warn!("Font '{}': Failed to resolve /W2 reference: {}", base_font, e);
-                        resolved_cidfont_dict.clone()
-                    },
-                }
-            } else {
-                resolved_cidfont_dict.clone()
-            }
-        } else {
-            resolved_cidfont_dict.clone()
-        };
-        let cid_vertical_metrics = Self::parse_cid_vertical_metrics(&resolved_for_w2, base_font);
-        let cid_default_vertical_metrics = Self::parse_dw2(&resolved_for_w2);
+        let cid_vertical_metrics = Self::parse_cid_vertical_metrics(&metrics_dict, base_font);
+        let cid_default_vertical_metrics = Self::parse_dw2(&metrics_dict);
         if cid_vertical_metrics.is_some() {
             log::debug!(
                 "Font '{}': Parsed /W2 vertical metrics - {} entries, /DW2 defaults w1y={} v_x={} v_y={}",
