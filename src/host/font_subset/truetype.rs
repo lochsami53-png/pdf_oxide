@@ -15,13 +15,13 @@ fn be32(data: &[u8], at: usize) -> Option<u32> {
     Some(u32::from_be_bytes(data.get(at..at.checked_add(4)?)?.try_into().ok()?))
 }
 
-struct Table {
-    tag: [u8; 4],
-    offset: usize,
-    length: usize,
+pub(crate) struct Table {
+    pub(crate) tag: [u8; 4],
+    pub(crate) offset: usize,
+    pub(crate) length: usize,
 }
 
-fn tables(data: &[u8]) -> Option<Vec<Table>> {
+pub(crate) fn tables(data: &[u8]) -> Option<Vec<Table>> {
     if !matches!(data.get(..4)?, [0, 1, 0, 0] | b"true") {
         return None;
     }
@@ -40,7 +40,7 @@ fn tables(data: &[u8]) -> Option<Vec<Table>> {
     Some(out)
 }
 
-fn checksum(bytes: &[u8]) -> u32 {
+pub(crate) fn checksum(bytes: &[u8]) -> u32 {
     let mut sum = 0u32;
     for chunk in bytes.chunks(4) {
         let mut word = [0u8; 4];

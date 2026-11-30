@@ -40,6 +40,12 @@ use crate::editor::DocumentEditor;
 use crate::error::Result;
 use crate::object::{Object, ObjectRef};
 
+// ── pdf_manipulator patch: the codes the contents draw, read once per conversion ──
+/// Not read yet, or the codes each font object is shown with, or `None` when a
+/// content could not be followed to its end.
+type DrawnCodes = Option<Option<std::collections::HashMap<u32, crate::host::font_subset::CodeSet>>>;
+// ── end pdf_manipulator patch ──
+
 /// Configuration options for PDF/A conversion.
 #[derive(Debug, Clone)]
 pub struct ConversionConfig {
@@ -316,22 +322,57 @@ impl PdfAConverter {
 
         // Apply each fix once even if the same ErrorCode appears multiple times.
         let mut applied: HashSet<ErrorCode> = HashSet::new();
-        // ── pdf_manipulator patch: cancel between fixes ──
-        self.cancel.each(&initial_validation.errors, |error| {
-            self.try_fix_error(editor, error, &mut result, &mut applied)
-        })?;
-        // ── end pdf_manipulator patch ──
+        // ── pdf_manipulator patch: the file is marked as PDF/A only when every fix worked ──
+        // The metadata, the identification and the output intent are what make
+        // a reader take the file for PDF/A, so they are staged after the other
+        // fixes, and only when none of those failed.
+        let claims = |code: ErrorCode| {
+            matches!(
+                code,
+                ErrorCode::MissingXmpMetadata
+                    | ErrorCode::MissingPdfaIdentification
+                    | ErrorCode::MissingOutputIntent
+                    | ErrorCode::DeviceColorWithoutIntent
+            )
+        };
+        // The codes the contents draw with each font object, read when the
+        // first font that gets a substitute asks for them.
+        let mut drawn: DrawnCodes = None;
+        // cancel between fixes
+        self.cancel.each(
+            initial_validation.errors.iter().filter(|error| !claims(error.code)),
+            |error| {
+                if error.code == ErrorCode::FontNotEmbedded && self.config.embed_fonts {
+                    self.embed_missing_font(editor, error, &mut result, &mut drawn)
+                } else {
+                    self.try_fix_error(editor, error, &mut result, &mut applied)
+                }
+            },
+        )?;
+        if result.errors.is_empty() {
+            self.cancel.each(
+                initial_validation.errors.iter().filter(|error| claims(error.code)),
+                |error| {
+                    if error.code == ErrorCode::FontNotEmbedded && self.config.embed_fonts {
+                        self.embed_missing_font(editor, error, &mut result, &mut drawn)
+                    } else {
+                        self.try_fix_error(editor, error, &mut result, &mut applied)
+                    }
+                },
+            )?;
 
-        // OutputIntents are required unconditionally for PDF/A-2/3.
-        // The validator only reports DeviceColorWithoutIntent when it recognises
-        // explicit RGB/CMYK operators, but many PDFs embed colour via images or
-        // external graphics states that our content parser doesn't inspect.
-        // Call add_output_intent always; it no-ops if OutputIntents already exists.
-        if !applied.contains(&ErrorCode::MissingOutputIntent)
-            && !applied.contains(&ErrorCode::DeviceColorWithoutIntent)
-        {
-            self.add_output_intent(editor, &mut result)?;
+            // OutputIntents are required unconditionally for PDF/A-2/3.
+            // The validator only reports DeviceColorWithoutIntent when it recognises
+            // explicit RGB/CMYK operators, but many PDFs embed colour via images or
+            // external graphics states that our content parser doesn't inspect.
+            // Call add_output_intent always; it no-ops if OutputIntents already exists.
+            if !applied.contains(&ErrorCode::MissingOutputIntent)
+                && !applied.contains(&ErrorCode::DeviceColorWithoutIntent)
+            {
+                self.add_output_intent(editor, &mut result)?;
+            }
         }
+        // ── end pdf_manipulator patch ──
 
         // ── pdf_manipulator patch: the staged edits are not validated here ──
         result.validation = initial_validation;
@@ -435,6 +476,15 @@ impl PdfAConverter {
                         error.code,
                         "Embedded file removal disabled",
                     ));
+                // ── pdf_manipulator patch: an embedded file with no relationship cannot be fixed ──
+                // A level that allows embedded files reports this error for a
+                // file spec with no /AFRelationship, which nothing here adds.
+                } else {
+                    result.add_error(ConversionError::new(
+                        ErrorCode::EmbeddedFileNotAllowed,
+                        "An embedded file has no /AFRelationship".to_string(),
+                    ));
+                // ── end pdf_manipulator patch ──
                 }
             },
             ErrorCode::MissingDocumentStructure => {
@@ -450,6 +500,14 @@ impl PdfAConverter {
             ErrorCode::MissingLanguage => {
                 self.add_language(editor, result)?;
             },
+            // ── pdf_manipulator patch: the file identifier is a rule of the validator ──
+            // the full save writes the identifier
+            ErrorCode::MissingFileId => {},
+            // the level is refused whole: nothing is staged for it
+            ErrorCode::LevelNotChecked => {
+                result.add_error(ConversionError::new(error.code, error.message.clone()));
+            },
+            // ── end pdf_manipulator patch ──
             ErrorCode::MissingAppearanceStream => {
                 self.fix_annotation_appearance(editor, error, result)?;
             },
@@ -698,6 +756,168 @@ impl PdfAConverter {
         ));
         Ok(())
     }
+
+    // ── pdf_manipulator patch: the standard text fonts get a program of their own ──
+    /// Embed a font the document names without a program. Helvetica, Times and
+    /// Courier get a subset of a Liberation face with the widths and codes of
+    /// the font they replace (`host::font_embed`); any other name is looked up
+    /// in the system fonts. A font that cannot be embedded is recorded as an
+    /// error and nothing of it is staged.
+    #[cfg(feature = "rendering")]
+    fn embed_missing_font(
+        &self,
+        editor: &mut DocumentEditor,
+        error: &ComplianceError,
+        result: &mut ConversionResult,
+        drawn: &mut DrawnCodes,
+    ) -> Result<()> {
+        use crate::fonts::FontInfo;
+        use crate::host::font_embed::{
+            codes_from, drawn_codes, retrofit, standard_text_face, Codes, Retrofit,
+        };
+        use std::collections::HashMap;
+
+        let name = error.location.as_deref().unwrap_or("Unknown").to_string();
+        if is_known_unembeddable_font(&name) {
+            result.add_error(ConversionError::new(
+                ErrorCode::FontNotEmbedded,
+                format!("Font '{name}' has no embeddable substitute"),
+            ));
+            return Ok(());
+        }
+        let objects = collect_font_objects_by_name(editor.source_mut(), &name, &self.cancel)?;
+        if objects.is_empty() {
+            result.add_error(ConversionError::new(
+                ErrorCode::FontNotEmbedded,
+                format!("Font '{name}' not found in document resources"),
+            ));
+            return Ok(());
+        }
+        let subtype_of = |dict: &HashMap<String, Object>| -> String {
+            dict.get("Subtype").and_then(|o| o.as_name()).unwrap_or("").to_string()
+        };
+        let Some(face) = standard_text_face(&name) else {
+            if objects.iter().all(|(_, dict)| subtype_of(dict) == "TrueType") {
+                return self.embed_font(editor, error, result);
+            }
+            result.add_error(ConversionError::new(
+                ErrorCode::FontNotEmbedded,
+                format!("Font '{name}' has no embeddable substitute"),
+            ));
+            return Ok(());
+        };
+        if drawn.is_none() {
+            let pages = editor
+                .source_mut()
+                .all_page_refs()
+                .unwrap_or_default()
+                .into_iter()
+                .map(|page| page.id)
+                .collect();
+            *drawn = Some(drawn_codes(editor.source(), editor.staged_objects(), pages, &self.cancel)?);
+        }
+
+        let mut made: Vec<(Codes, Retrofit)> = Vec::new();
+        let mut fonts: Vec<(u32, HashMap<String, Object>)> = Vec::new();
+        for (id, dict) in &objects {
+            self.cancel.check()?;
+            let subtype = subtype_of(dict);
+            if !matches!(subtype.as_str(), "Type1" | "MMType1" | "TrueType") {
+                result.add_error(ConversionError::new(
+                    ErrorCode::FontNotEmbedded,
+                    format!("Font '{name}' ({subtype}) is not a simple font"),
+                ));
+                return Ok(());
+            }
+            let info = FontInfo::from_dict(&Object::Dictionary(dict.clone()), editor.source())?;
+            let codes =
+                match codes_from(&info.encoding, &info.multi_char_map, &info.diff_glyph_names) {
+                    Ok(codes) => codes,
+                    Err(reason) => {
+                        result.add_error(ConversionError::new(
+                            ErrorCode::FontNotEmbedded,
+                            format!("Font '{name}' cannot be embedded: {reason}"),
+                        ));
+                        return Ok(());
+                    },
+                };
+            let Some(Some(shown)) = drawn.as_ref() else {
+                result.add_error(ConversionError::new(
+                    ErrorCode::FontNotEmbedded,
+                    format!(
+                        "Font '{name}' cannot be embedded: the content that draws it could not be read"
+                    ),
+                ));
+                return Ok(());
+            };
+            if let Some(set) = shown.get(id) {
+                let unnamed = (0..=255u8).find(|&code| {
+                    set[usize::from(code >> 6)] >> (code & 63) & 1 == 1 && codes[usize::from(code)].is_none()
+                });
+                if let Some(code) = unnamed {
+                    result.add_error(ConversionError::new(
+                        ErrorCode::FontNotEmbedded,
+                        format!(
+                            "Font '{name}' cannot be embedded: the content draws code {code}, which its encoding gives no character"
+                        ),
+                    ));
+                    return Ok(());
+                }
+            }
+            let index = match made.iter().position(|(known, _)| *known == codes) {
+                Some(index) => index,
+                None => match retrofit(face, &codes, &mut || editor.alloc_id()) {
+                    Ok(built) => {
+                        made.push((codes, built));
+                        made.len() - 1
+                    },
+                    Err(reason) => {
+                        result.add_error(ConversionError::new(
+                            ErrorCode::FontNotEmbedded,
+                            format!("Font '{name}' cannot be embedded: {reason}"),
+                        ));
+                        return Ok(());
+                    },
+                },
+            };
+            let mut font = made[index].1.font.clone();
+            if let Some(own) = dict.get("ToUnicode") {
+                font.insert("ToUnicode".to_string(), own.clone());
+            }
+            fonts.push((*id, font));
+        }
+
+        for (_, built) in made {
+            for (object_id, object) in built.objects {
+                editor.insert_modified(object_id, object);
+            }
+        }
+        self.cancel.each(fonts, |(id, font)| {
+            editor.insert_modified(id, Object::Dictionary(font));
+            Ok(())
+        })?;
+        result.add_action(
+            ConversionAction::new(
+                ActionType::EmbeddedFont,
+                format!("Embedded a substitute for '{name}' as a TrueType subset"),
+            )
+            .with_fixed_error(ErrorCode::FontNotEmbedded),
+        );
+        Ok(())
+    }
+
+    /// Without the `rendering` feature there is no substitute face to embed.
+    #[cfg(not(feature = "rendering"))]
+    fn embed_missing_font(
+        &self,
+        editor: &mut DocumentEditor,
+        error: &ComplianceError,
+        result: &mut ConversionResult,
+        _drawn: &mut DrawnCodes,
+    ) -> Result<()> {
+        self.embed_font(editor, error, result)
+    }
+    // ── end pdf_manipulator patch ──
 
     /// Write a real /OutputIntents array with an embedded sRGB ICC profile stream.
     fn add_output_intent(
@@ -1219,8 +1439,9 @@ impl PdfAConverter {
 
     /// Get the sRGB ICC profile data.
     pub fn get_srgb_icc_profile() -> &'static [u8] {
-        // Minimal sRGB ICC profile header (would be replaced with full profile)
-        // In a production implementation, this would be the complete sRGB profile
+        // ── pdf_manipulator patch: the placeholder is a real profile ──
+        // The sRGB IEC61966-2.1 profile written into the output intent.
+        // ── end pdf_manipulator patch ──
         include_bytes!("srgb_profile_placeholder.bin")
     }
 }
@@ -1507,34 +1728,18 @@ static CONVERTER_FONTDB: std::sync::OnceLock<std::sync::Arc<fontdb::Database>> =
 fn converter_fontdb() -> std::sync::Arc<fontdb::Database> {
     CONVERTER_FONTDB
         .get_or_init(|| {
-            let mut db = fontdb::Database::new();
-
-            // ── pdf_manipulator patch: bundled Liberation fonts ──
-            // WASM has no filesystem — load_system_fonts() returns nothing.
-            // Bundle Liberation fonts (SIL OFL) so PDF/A conversion has
-            // metric-compatible replacements for Helvetica/Times/Courier.
-            // On native, system fonts load first — these are fallback only.
-            static FONTS: &[&[u8]] = &[
-                include_bytes!("fonts/LiberationSans-Regular.ttf"),
-                include_bytes!("fonts/LiberationSans-Bold.ttf"),
-                include_bytes!("fonts/LiberationSans-Italic.ttf"),
-                include_bytes!("fonts/LiberationSans-BoldItalic.ttf"),
-                include_bytes!("fonts/LiberationSerif-Regular.ttf"),
-                include_bytes!("fonts/LiberationSerif-Bold.ttf"),
-                include_bytes!("fonts/LiberationSerif-Italic.ttf"),
-                include_bytes!("fonts/LiberationSerif-BoldItalic.ttf"),
-                include_bytes!("fonts/LiberationMono-Regular.ttf"),
-                include_bytes!("fonts/LiberationMono-Bold.ttf"),
-                include_bytes!("fonts/LiberationMono-Italic.ttf"),
-                include_bytes!("fonts/LiberationMono-BoldItalic.ttf"),
-            ];
-            for font_data in FONTS {
-                db.load_font_data(font_data.to_vec());
-            }
-            // ── end pdf_manipulator patch ──
-
+            // ── pdf_manipulator patch: the database holds the host's system fonts only ──
+            // The standard text fonts are embedded by `host::font_embed`, which
+            // carries its own faces, so wasm (no system fonts) needs none here.
             #[cfg(not(target_arch = "wasm32"))]
-            db.load_system_fonts();
+            let db = {
+                let mut db = fontdb::Database::new();
+                db.load_system_fonts();
+                db
+            };
+            #[cfg(target_arch = "wasm32")]
+            let db = fontdb::Database::new();
+            // ── end pdf_manipulator patch ──
 
             std::sync::Arc::new(db)
         })

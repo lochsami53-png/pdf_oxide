@@ -1546,6 +1546,13 @@ impl DocumentEditor {
         self.modified_objects.get(&id)
     }
 
+    // ── pdf_manipulator patch: the staged objects, for a walk that reads them over the source's ──
+    /// Every staged object, by id.
+    pub(crate) fn staged_objects(&self) -> &HashMap<u32, Object> {
+        &self.modified_objects
+    }
+    // ── end pdf_manipulator patch ──
+
     /// Serialise all staged changes to bytes, re-parse, and reset staging state
     /// so that subsequent reads (e.g. from the validator) see the mutations.
     pub(crate) fn commit_in_place(&mut self) -> Result<()> {
@@ -5074,7 +5081,20 @@ impl DocumentEditor {
         // did, so the editor's next id is what it was before the save, whether
         // the save succeeded or failed.
         let next_object_id = self.next_object_id;
-        let result = self.write_full_to_writer_allocating(writer, options, cancel);
+        // A source with no usable /ID, saved unencrypted, gets one made from
+        // the bytes the save wrote, so the writer keeps their digest.
+        let hash_output = options.encryption.is_none()
+            && !self
+                .source
+                .trailer()
+                .as_dict()
+                .and_then(|d| d.get("ID"))
+                .is_some_and(crate::host::file_id::usable);
+        let result = self.write_full_to_writer_allocating(
+            &mut crate::host::positioned_write::DigestWriter::new(writer, hash_output),
+            options,
+            cancel,
+        );
         self.next_object_id = next_object_id;
         result
     }
@@ -8308,8 +8328,15 @@ impl DocumentEditor {
                 .trailer()
                 .as_dict()
                 .and_then(|d| d.get("ID"))
-                .filter(|id| matches!(id, Object::Array(_)))
+                .filter(|id| crate::host::file_id::usable(id))
                 .cloned()
+        } else {
+            None
+        };
+        // A file with no identifier gets one made from the bytes written so
+        // far; it must be read before the cross-reference section is written.
+        let made_file_id: Option<Vec<u8>> = if file_id.is_none() && source_file_id.is_none() {
+            writer.digest().map(crate::host::file_id::from_digest)
         } else {
             None
         };
@@ -8358,6 +8385,11 @@ impl DocumentEditor {
                 );
             } else if let Some(id) = source_file_id {
                 trailer.insert("ID".to_string(), id);
+            } else if let Some(id) = made_file_id {
+                trailer.insert(
+                    "ID".to_string(),
+                    Object::Array(vec![Object::String(id.clone()), Object::String(id)]),
+                );
             }
             let stream = xref_stream(rows, field_width(widest), deflate, trailer, cancel)?;
             writer.write_all(&serializer.serialize_indirect(stream_id, 0, &stream))?;
@@ -8426,6 +8458,9 @@ impl DocumentEditor {
             write!(writer, "  /ID ")?;
             writer.write_all(&serializer.serialize(&id))?;
             write!(writer, "\n")?;
+        } else if let Some(id) = made_file_id {
+            let hex: String = id.iter().map(|b| format!("{:02X}", b)).collect();
+            write!(writer, "  /ID [<{}> <{}>]\n", hex, hex)?;
         // ── end pdf_manipulator patch ──
         }
 

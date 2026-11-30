@@ -347,6 +347,12 @@ pub enum ErrorCode {
     EmbeddedFileNotAllowed,
     /// Embedded file missing AF relationship (PDF/A-3)
     MissingAfRelationship,
+    // ── pdf_manipulator patch: the trailer file identifier ──
+    /// The trailer has no file identifier
+    MissingFileId,
+    /// The rules of this level are not checked
+    LevelNotChecked,
+    // ── end pdf_manipulator patch ──
 
     // Other errors
     /// PostScript XObject not allowed
@@ -389,6 +395,10 @@ impl fmt::Display for ErrorCode {
             ErrorCode::LaunchActionNotAllowed => "ACTION-002",
             ErrorCode::EmbeddedFileNotAllowed => "FILE-001",
             ErrorCode::MissingAfRelationship => "FILE-002",
+            // ── pdf_manipulator patch: the trailer file identifier ──
+            ErrorCode::MissingFileId => "FILE-003",
+            ErrorCode::LevelNotChecked => "LEVEL-001",
+            // ── end pdf_manipulator patch ──
             ErrorCode::PostScriptNotAllowed => "XOBJ-001",
             ErrorCode::ReferenceXObjectNotAllowed => "XOBJ-002",
             ErrorCode::OptionalContentIssue => "OC-001",

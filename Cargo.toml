@@ -516,8 +516,7 @@ office = ["dep:office_oxide", "extract"]
 # lookups return None so the existing font-fallback chains degrade
 # gracefully (CJK predefined-CMap text extracts as unknowns).
 extract = []
-# PDF/A validation + conversion (the compliance module, which embeds the
-# Liberation font family + sRGB profile for spec-required font embedding).
+# PDF/A validation + conversion (the compliance module and its sRGB profile). The Liberation faces it embeds for Helvetica, Times and Courier are compiled in only when `rendering` is on too.
 pdfa = []
 # ── end pdf_manipulator patch ──
 

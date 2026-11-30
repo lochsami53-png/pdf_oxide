@@ -46,9 +46,13 @@ pub mod probe;
 #[cfg(any(unix, windows))]
 pub mod cpu_clock;
 pub mod positioned_write;
+pub(crate) mod file_id;
 pub mod font_optimizer;
 pub(crate) mod font_budget;
 pub(crate) mod font_subset;
+// The faces ship with the same feature pair that carries them today.
+#[cfg(all(feature = "pdfa", feature = "rendering"))]
+pub(crate) mod font_embed;
 pub mod images;
 pub mod image_embed;
 pub(crate) mod staged;

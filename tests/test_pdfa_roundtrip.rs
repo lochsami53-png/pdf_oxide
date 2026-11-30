@@ -748,8 +748,9 @@ fn test_fixable_errors_cleared_for_all_b_levels() {
 
 #[test]
 fn test_xmp_part_and_conformance_per_level() {
+    // ── pdf_manipulator patch: the rules of PDF/A-1 are not covered, so its conversion does nothing ──
     let cases = [
-        (PdfALevel::A1b, "1", "B"),
+        // ── end pdf_manipulator patch ──
         (PdfALevel::A2b, "2", "B"),
         (PdfALevel::A2u, "2", "U"),
         (PdfALevel::A3b, "3", "B"),

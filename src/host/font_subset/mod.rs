@@ -60,6 +60,9 @@ use std::io::Read;
 
 pub(crate) type Dict = HashMap<String, Object>;
 
+/// The codes a font object is shown with, one bit per code.
+pub(crate) type CodeSet = [u64; 4];
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Kind {
     TrueTypeSimple,
@@ -110,6 +113,8 @@ pub(crate) struct Collector<'a> {
     scanned: bool,
     disabled: bool,
     cancel: CancelCheck,
+    /// The codes each font object is shown with, when the collector records them.
+    codes: Option<HashMap<u32, CodeSet>>,
 }
 
 fn dict_of(obj: &Object) -> Option<&Dict> {
@@ -171,7 +176,24 @@ impl<'a> Collector<'a> {
             scanned: false,
             disabled: false,
             cancel: cancel.clone(),
+            codes: None,
         }
+    }
+
+    /// Makes the collector record the codes each font object is shown with.
+    pub(crate) fn recording_codes(mut self) -> Self {
+        self.codes = Some(HashMap::new());
+        self
+    }
+
+    /// The codes each font object was shown with, or `None` when the plan was
+    /// dropped (a content could not be followed to its end) or the collector
+    /// was not recording.
+    pub(crate) fn into_codes(self) -> Option<HashMap<u32, CodeSet>> {
+        if self.disabled {
+            return None;
+        }
+        self.codes
     }
 
     /// Whether the plan has been dropped: nothing more is to be offered.
@@ -371,7 +393,15 @@ impl<'a> Collector<'a> {
 
     fn shown(&mut self, current: Current, text: &[u8]) {
         match current {
-            Current::Font(id) => self.show(id, text),
+            Current::Font(id) => {
+                if let Some(codes) = self.codes.as_mut() {
+                    let set = codes.entry(id).or_default();
+                    for &code in text {
+                        set[usize::from(code >> 6)] |= 1 << (code & 63);
+                    }
+                }
+                self.show(id, text)
+            },
             Current::Other => {},
             Current::Unset | Current::Unresolved => self.disabled = true,
         }

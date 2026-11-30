@@ -1,5 +1,5 @@
 src/cancel.rs::CURRENT  thread  the running job's cancel check, entered by handle_request for the job's life; its guard restores the previous one
-src/compliance/converter.rs::CONVERTER_FONTDB  machine  the PDF/A converter's font database: the host's system fonts and bundled Liberation faces, built once and read only
+src/compliance/converter.rs::CONVERTER_FONTDB  machine  the PDF/A converter's font database: the host's system fonts, built once and read only
 src/content/parser.rs::MAX_OPERATORS_OVERRIDE  upstream-binding  the operator cap, set only by `set_max_ops_per_stream`, which the python, ffi and wasm.rs bindings call
 src/converters/office/mod.rs::REGISTERED_FONTS  thread  font names one office conversion registered; reset_conversion_context empties it when a lane starts
 src/converters/office/mod.rs::UNICODE_FALLBACK_CJK_FONT  thread  the CJK font name one office conversion registered; reset_conversion_context empties it

@@ -271,9 +271,60 @@ fn check_font_embedding(
             .with_clause("6.3.4")
             .with_location(&base_font),
         );
+    // ── pdf_manipulator patch: the embedded program is of the kind the font's type takes ──
+    } else if let Some(descriptor) = descriptor.as_ref().and_then(|d| d.as_dict()) {
+        if !font_program_fits(subtype, descriptor, document) {
+            result.add_error(
+                ComplianceError::new(
+                    ErrorCode::FontNotEmbedded,
+                    format!(
+                        "Font '{}' ({}) has an embedded program of another kind than the font",
+                        base_font, subtype
+                    ),
+                )
+                .with_clause("6.3.4")
+                .with_location(&base_font),
+            );
+        }
     }
     Ok(())
 }
+
+/// Whether the program a font descriptor holds is of a kind the font's
+/// `/Subtype` takes: Type 1 programs for Type1 and MMType1, TrueType for
+/// TrueType and CIDFontType2, CFF for CIDFontType0, and an OpenType program
+/// wherever its outlines suit the font. Any other subtype takes any program.
+fn font_program_fits(
+    subtype: &str,
+    descriptor: &HashMap<String, Object>,
+    document: &mut PdfDocument,
+) -> bool {
+    let stream_subtype = |stream: &Object| {
+        stream
+            .as_dict()
+            .and_then(|d| d.get("Subtype"))
+            .and_then(|s| s.as_name())
+            .map(str::to_string)
+    };
+    let program_subtype = match descriptor.get("FontFile3") {
+        Some(Object::Reference(r)) => document.load_object(*r).ok().and_then(|o| stream_subtype(&o)),
+        Some(other) => stream_subtype(other),
+        None => None,
+    };
+    let program_subtype = program_subtype.as_deref();
+    let file = descriptor.contains_key("FontFile");
+    let file2 = descriptor.contains_key("FontFile2");
+    let file3 = descriptor.contains_key("FontFile3");
+    match subtype {
+        "Type1" | "MMType1" => {
+            file || (file3 && matches!(program_subtype, Some("Type1C" | "OpenType")))
+        },
+        "TrueType" | "CIDFontType2" => file2 || (file3 && program_subtype == Some("OpenType")),
+        "CIDFontType0" => file3 && matches!(program_subtype, Some("CIDFontType0C" | "OpenType")),
+        _ => true,
+    }
+}
+// ── end pdf_manipulator patch ──
 
 /// Validate color space requirements.
 pub fn validate_colors(
@@ -353,6 +404,29 @@ pub fn validate_colors_cancellable(
 
     Ok(())
 }
+
+// ── pdf_manipulator patch: a rule for the trailer file identifier ──
+/// Validate the file identifier: the trailer's `/ID` must be two non-empty
+/// strings (ISO 19005-2, 6.1.3).
+pub fn validate_file_identifier(
+    document: &mut PdfDocument,
+    _level: PdfALevel,
+    result: &mut ValidationResult,
+) -> Result<()> {
+    let usable = document
+        .trailer()
+        .as_dict()
+        .and_then(|d| d.get("ID"))
+        .is_some_and(crate::host::file_id::usable);
+    if !usable {
+        result.add_error(
+            ComplianceError::new(ErrorCode::MissingFileId, "The document trailer has no /ID")
+                .with_clause("6.1.3"),
+        );
+    }
+    Ok(())
+}
+// ── end pdf_manipulator patch ──
 
 /// Validate encryption (must be absent).
 ///
@@ -590,28 +664,91 @@ pub fn validate_embedded_files(
     Ok(())
 }
 
-/// Validate annotations.
+// ── pdf_manipulator patch: every annotation but a few has an appearance ──
+/// Reads every page's annotations and stops with the cancelled error once
+/// `cancel` reports cancelled. It replaces the upstream `validate_annotations`,
+/// which read none and has no other caller.
 ///
-/// Note: Full annotation validation requires page access. This checks catalog-level
-/// info about annotations.
-pub fn validate_annotations(
+/// Every annotation has an appearance dictionary with a normal appearance
+/// (ISO 19005-2, 6.3.3), except a Popup, a Link, a Projection and one whose
+/// rectangle has no size.
+pub fn validate_annotations_cancellable(
     document: &mut PdfDocument,
     _level: PdfALevel,
     result: &mut ValidationResult,
+    cancel: &crate::cancel::CancelCheck,
 ) -> Result<()> {
-    // Full annotation validation requires page access which needs iterating through pages.
-    // For now, add a note about partial checking.
-
     result.add_warning(ComplianceWarning::new(
         WarningCode::PartialCheck,
         "Full annotation validation requires page-level access",
     ));
 
-    // Suppress unused variable warning
-    let _ = document;
+    let resolve = |document: &mut PdfDocument, object: &Object| match object {
+        Object::Reference(r) => document.load_object(*r).ok(),
+        other => Some(other.clone()),
+    };
+    let number = |object: Option<&Object>| {
+        object.and_then(|o| o.as_real().or_else(|| o.as_integer().map(|i| i as f64)))
+    };
 
+    let page_refs = document.all_page_refs().unwrap_or_default();
+    for (index, page_ref) in page_refs.into_iter().enumerate() {
+        cancel.check()?;
+        let Ok(page) = document.load_object(page_ref) else {
+            continue;
+        };
+        let Some(annots) = page.as_dict().and_then(|d| d.get("Annots")).cloned() else {
+            continue;
+        };
+        let Some(Object::Array(items)) = resolve(document, &annots) else {
+            continue;
+        };
+        for item in items {
+            cancel.check()?;
+            let Some(annotation) = resolve(document, &item) else {
+                continue;
+            };
+            let Some(dict) = annotation.as_dict() else {
+                continue;
+            };
+            let subtype = dict.get("Subtype").and_then(|o| o.as_name()).unwrap_or("");
+            if matches!(subtype, "Popup" | "Link" | "Projection") {
+                continue;
+            }
+            let rect = dict
+                .get("Rect")
+                .and_then(|r| resolve(document, r))
+                .and_then(|r| r.as_array().cloned());
+            if let Some(rect) = rect {
+                let value = |i: usize| number(rect.get(i));
+                if value(0).is_some()
+                    && value(1).is_some()
+                    && value(0) == value(2)
+                    && value(1) == value(3)
+                {
+                    continue;
+                }
+            }
+            let has_normal_appearance = dict
+                .get("AP")
+                .and_then(|ap| resolve(document, ap))
+                .and_then(|ap| ap.as_dict().map(|d| d.contains_key("N")))
+                .unwrap_or(false);
+            if !has_normal_appearance {
+                result.add_error(
+                    ComplianceError::new(
+                        ErrorCode::InvalidAnnotation,
+                        format!("An annotation ({subtype}) has no appearance dictionary"),
+                    )
+                    .with_clause("6.3.3")
+                    .with_location(format!("page {}", index + 1)),
+                );
+            }
+        }
+    }
     Ok(())
 }
+// ── end pdf_manipulator patch ──
 
 #[cfg(test)]
 mod tests {

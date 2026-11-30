@@ -86,6 +86,8 @@ mod own_process;
 mod page_operators;
 #[cfg(feature = "rendering")]
 mod pattern_paint;
+#[cfg(feature = "pdfa")]
+mod pdfa_claim;
 #[cfg(feature = "rendering")]
 mod predictor_depths;
 #[cfg(feature = "rendering")]
