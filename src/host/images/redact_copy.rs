@@ -726,8 +726,10 @@ pub(crate) fn write_copy(
     // before the header.
     let kind = super::classify::classify_stored(doc, dict, stored, &[]);
     // The dictionary the copy carries.
+    // The body's length is known only after the run, so /Length names the
+    // object written after `endobj`.
     let mut out_dict = dict.clone();
-    out_dict.remove("Length");
+    out_dict.insert("Length".to_string(), Object::Reference(ObjectRef::new(length_id, 0)));
     out_dict.remove("Filter");
     out_dict.remove("DecodeParms");
     out_dict.remove("SMaskInData");
