@@ -59,7 +59,9 @@ pub struct CatalogScrub {
 /// Recursively collect every indirect-reference id reachable *within*
 /// `obj` itself (one level of structure — arrays/dicts/streams), without
 /// dereferencing. The engine follows these roots through the document.
-fn collect_ref_ids(obj: &Object, out: &mut Vec<u32>) {
+// ── pdf_manipulator patch: the host's scrub of every other object reads it ──
+pub(crate) fn collect_ref_ids(obj: &Object, out: &mut Vec<u32>) {
+// ── end pdf_manipulator patch ──
     match obj {
         Object::Reference(r) => out.push(r.id),
         Object::Array(a) => a.iter().for_each(|o| collect_ref_ids(o, out)),

@@ -498,6 +498,7 @@ fn do_editor_mutate(
                 req.get_bool("metadata").unwrap_or(true),
                 req.get_bool("javascript").unwrap_or(true),
                 req.get_bool("embeddedFiles").unwrap_or(false),
+                cancel,
             )?;
             ok_response()
         }
@@ -744,7 +745,7 @@ fn do_editor_mutate(
             ok_response()
         }
         "scrubMetadata" => {
-            dispatch::edit_scrub_metadata(editor)?;
+            dispatch::edit_scrub_metadata(editor, cancel)?;
             ok_response()
         }
         "removeFormField" => {

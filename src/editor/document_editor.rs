@@ -12089,6 +12089,22 @@ impl DocumentEditor {
         &mut self,
         opts: crate::redaction::RedactionOptions,
     ) -> Result<crate::redaction::RedactionReport> {
+        // ── pdf_manipulator patch: the cancellable form does the work ──
+        self.sanitize_document_cancellable(opts, &crate::cancel::CancelCheck::none())
+        // ── end pdf_manipulator patch ──
+    }
+
+    // ── pdf_manipulator patch: sanitize strips every object and polls a cancel ──
+    /// [`Self::sanitize_document`] that stops with the cancelled error between
+    /// two objects, leaving the editor as it was. Besides the catalog, every
+    /// object of the document loses what `opts` strips: `/AA` and JavaScript
+    /// actions, `/EF`, `/AF` and file attachment annotations, `/Metadata`.
+    pub fn sanitize_document_cancellable(
+        &mut self,
+        opts: crate::redaction::RedactionOptions,
+        cancel: &crate::cancel::CancelCheck,
+    ) -> Result<crate::redaction::RedactionReport> {
+        // ── end pdf_manipulator patch ──
         use std::collections::{HashSet, VecDeque};
 
         let catalog_ref = self
@@ -12118,13 +12134,59 @@ impl DocumentEditor {
         let scrub = crate::redaction::sanitize_catalog(&catalog_dict, &opts, |id| {
             self.source.load_object(ObjectRef { id, gen: 0 }).ok()
         });
-        let counts = scrub.counts;
-        let removed_roots = scrub.removed_roots.clone();
+        let mut counts = scrub.counts;
+        let mut removed_roots = scrub.removed_roots.clone();
+
+        // ── pdf_manipulator patch: every object is scrubbed, not only the catalog ──
+        // Every other object, and the catalog's inline dictionaries, are
+        // scrubbed before anything is staged, so a cancel leaves the editor
+        // untouched.
+        let catalog_object = Object::Dictionary(scrub.catalog);
+        let catalog_object = crate::host::sanitize_objects::sanitize_object(
+            &catalog_object,
+            &opts,
+            |id| self.source.load_object(ObjectRef { id, gen: 0 }).ok(),
+            &mut removed_roots,
+            &mut counts,
+        )
+        .unwrap_or(catalog_object);
+        let mut ids = self.source.all_object_ids();
+        ids.extend(self.modified_objects.keys().copied());
+        ids.sort_unstable();
+        ids.dedup();
+        let mut staged: Vec<(u32, Object)> = Vec::new();
+        cancel.each(
+            ids.into_iter().filter(|id| *id != catalog_ref.id),
+            |id| {
+                let current = match self.modified_objects.get(&id) {
+                    Some(obj) => Some(obj.clone()),
+                    None => self.source.load_object(ObjectRef { id, gen: 0 }).ok(),
+                };
+                if let Some(obj) = current {
+                    if let Some(scrubbed) = crate::host::sanitize_objects::sanitize_object(
+                        &obj,
+                        &opts,
+                        |id| {
+                            self.modified_objects
+                                .get(&id)
+                                .cloned()
+                                .or_else(|| self.source.load_object(ObjectRef { id, gen: 0 }).ok())
+                        },
+                        &mut removed_roots,
+                        &mut counts,
+                    ) {
+                        staged.push((id, scrubbed));
+                    }
+                }
+                Ok(())
+            },
+        )?;
 
         // Stage the scrubbed catalog and the cleared /Info first so the
         // post-scrub reachability set reflects them.
-        self.modified_objects
-            .insert(catalog_ref.id, Object::Dictionary(scrub.catalog));
+        self.modified_objects.insert(catalog_ref.id, catalog_object);
+        self.modified_objects.extend(staged);
+        // ── end pdf_manipulator patch ──
         if opts.scrub_metadata {
             self.modified_info = Some(DocumentInfo::default());
         }

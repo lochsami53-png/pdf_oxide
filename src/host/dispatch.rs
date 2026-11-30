@@ -1707,14 +1707,17 @@ pub fn edit_apply_redactions(
 }
 
 /// Remove document metadata (info dict, XMP, etc.).
-pub fn edit_scrub_metadata(editor: &mut DocumentEditor) -> Result<()> {
+pub fn edit_scrub_metadata(
+    editor: &mut DocumentEditor,
+    cancel: &crate::cancel::CancelCheck,
+) -> Result<()> {
     let opts = crate::redaction::RedactionOptions {
         scrub_metadata: true,
         remove_javascript: false,
         remove_embedded_files: false,
         ..Default::default()
     };
-    editor.sanitize_document(opts)?;
+    editor.sanitize_document_cancellable(opts, cancel)?;
     Ok(())
 }
 
@@ -1725,6 +1728,7 @@ pub fn edit_sanitize(
     metadata: bool,
     javascript: bool,
     embedded_files: bool,
+    cancel: &crate::cancel::CancelCheck,
 ) -> Result<()> {
     let opts = crate::redaction::RedactionOptions {
         scrub_metadata: metadata,
@@ -1732,7 +1736,7 @@ pub fn edit_sanitize(
         remove_embedded_files: embedded_files,
         ..Default::default()
     };
-    editor.sanitize_document(opts)?;
+    editor.sanitize_document_cancellable(opts, cancel)?;
     Ok(())
 }
 
