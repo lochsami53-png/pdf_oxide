@@ -29,7 +29,9 @@
 //!
 //! An image narrower or shorter than 8 pixels (a glyph fragment) is not
 //! listed, nor is one whose filter the engine does not know: they never
-//! were.
+//! were. Nor is one whose data cannot be decoded (a JBIG2 stream with no
+//! segment): the rest of the call goes on, and the page's later images take
+//! the index it would have had.
 
 use std::io::{Read, Write};
 
@@ -129,9 +131,10 @@ pub fn extract_images_streamed<W: Write>(
             let Some(found) = describe(&handle)? else {
                 continue;
             };
-            write_image(doc, &handle, &found, page, index, &mut framer)?;
-            index += 1;
-            delivered += 1;
+            if write_image(doc, &handle, &found, page, index, &mut framer)? {
+                index += 1;
+                delivered += 1;
+            }
         }
         Ok(())
     })?;
@@ -191,7 +194,18 @@ fn write_image<W: Write>(
     page: usize,
     index: usize,
     framer: &mut Framer<'_, W>,
-) -> Result<()> {
+) -> Result<bool> {
+    let (object, _, color_spaces) = handle.stream_parts()?;
+    // An image whose rows cannot be opened is left out before its header
+    // is written, so no sink is ever created for it.
+    let source = match found.encoding {
+        Encoding::Jpeg | Encoding::Jpx => None,
+        _ => match open_source(doc, &object, color_spaces, found) {
+            Ok(source) => Some(source),
+            Err(Error::Image(_)) => return Ok(false),
+            Err(other) => return Err(other),
+        },
+    };
     framer
         .header(|frame| {
             frame.put_i32("page", page as i32);
@@ -203,12 +217,12 @@ fn write_image<W: Write>(
             frame.put_str("color", found.color.name());
         })
         .map_err(Error::Io)?;
-    let (object, _, color_spaces) = handle.stream_parts()?;
-    match found.encoding {
-        Encoding::Jpeg | Encoding::Jpx => pass_through(&object, framer)?,
-        _ => write_png(doc, &object, color_spaces, found, framer)?,
+    match source {
+        None => pass_through(&object, framer)?,
+        Some(source) => write_png(doc, &object, source, found, framer)?,
     }
-    framer.end().map_err(Error::Io)
+    framer.end().map_err(Error::Io)?;
+    Ok(true)
 }
 
 /// The stored codec stream, byte for byte: the stream's filters before the
@@ -232,24 +246,25 @@ fn pass_through<W: Write>(object: &Object, framer: &mut Framer<'_, W>) -> Result
     }
 }
 
-/// The image as a PNG file, its rows encoded as they are read.
-fn write_png<W: Write>(
+/// How a row is read and what it becomes: bilevel images (a stencil
+/// included) are read as luma and written at one bit a pixel.
+enum Source {
+    Luma(ImageRows),
+    Cursor(ImageCursor),
+}
+
+/// Opens the rows of the image `object`; an image whose data cannot be
+/// decoded fails here, before anything of it is written.
+fn open_source(
     doc: &PdfDocument,
     object: &Object,
     color_spaces: &std::collections::HashMap<String, Object>,
     found: &Found,
-    framer: &mut Framer<'_, W>,
-) -> Result<()> {
+) -> Result<Source> {
     let Object::Stream { dict, .. } = object else {
         return Err(Error::Image("image XObject is not a stream".to_string()));
     };
-    // How a row is read and what it becomes: bilevel images (a stencil
-    // included) are read as luma and written at one bit a pixel.
-    enum Source {
-        Luma(ImageRows),
-        Cursor(ImageCursor),
-    }
-    let mut source = if found.stencil {
+    Ok(if found.stencil {
         Source::Luma(ImageRows::open_stencil(doc, object)?)
     } else {
         Source::Cursor(ImageCursor::open(
@@ -260,6 +275,19 @@ fn write_png<W: Write>(
             dict.get("Mask"),
             None,
         )?)
+    })
+}
+
+/// The image as a PNG file, its rows encoded as they are read.
+fn write_png<W: Write>(
+    doc: &PdfDocument,
+    object: &Object,
+    mut source: Source,
+    found: &Found,
+    framer: &mut Framer<'_, W>,
+) -> Result<()> {
+    let Object::Stream { dict, .. } = object else {
+        return Err(Error::Image("image XObject is not a stream".to_string()));
     };
     let (width, height) = match &source {
         Source::Luma(rows) => rows.size(),
@@ -308,8 +336,9 @@ fn write_png<W: Write>(
         match &mut source {
             Source::Luma(rows) => {
                 rows.read(doc, &mut read)?;
-                // A stencil's paint is the page's ink: black.
-                pack_bits(read.iter().map(|&g| g < 128), &mut row);
+                // A pixel that paints is the 1 bit, white, as `pdfimages`
+                // writes a stencil: the file shows where the page is inked.
+                pack_bits(read.iter().map(|&g| g >= 128), &mut row);
             },
             Source::Cursor(cursor) => {
                 cursor.read_straight(doc, &mut read)?;

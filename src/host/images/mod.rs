@@ -28,6 +28,8 @@ pub mod report;
 #[cfg(feature = "rendering")]
 pub mod resample;
 #[cfg(feature = "rendering")]
+pub mod separation;
+#[cfg(feature = "rendering")]
 pub mod stream;
 #[cfg(feature = "rendering")]
 pub mod dct;

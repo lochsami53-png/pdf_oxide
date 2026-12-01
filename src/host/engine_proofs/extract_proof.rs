@@ -275,13 +275,14 @@ fn a_png_has_the_pixels_the_whole_image_decoder_gave() {
         let rgba = rgba_of(color, &samples);
         if case.name == "stencil" {
             // The old extractor has no path for a stencil: its samples are
-            // read here. A 0 sample marks the page, which is black.
+            // read here. A 0 sample paints (ISO 32000-1 8.9.6.2) and is
+            // written as the white pixel `pdfimages` writes for it.
             assert_eq!(color, png::ColorType::Grayscale, "a stencil is 1-bit gray");
             let packed = packed_bits(&bilevel(64, 48), false);
             for y in 0..48usize {
                 for x in 0..64usize {
                     let bit = (packed[y * 8 + x / 8] >> (7 - x % 8)) & 1;
-                    assert_eq!(rgba[(y * 64 + x) * 4], if bit == 0 { 0 } else { 255 }, "stencil ({x},{y})");
+                    assert_eq!(rgba[(y * 64 + x) * 4], if bit == 0 { 255 } else { 0 }, "stencil ({x},{y})");
                 }
             }
             continue;
@@ -368,4 +369,61 @@ fn the_source_streams_are_the_ones_the_page_names() {
         panic!("a stream");
     };
     assert_eq!(body.read_whole_raw().expect("reads"), cases[11].data);
+}
+
+/// An image whose data cannot be decoded is left out and the call goes on:
+/// the images before and after it arrive, and the one after takes the index
+/// the broken one would have had. A Dart battery sees the same list, but not
+/// that no header was written for the image it never got a sink for.
+#[test]
+fn an_undecodable_image_is_left_out_and_the_others_arrive() {
+    let mut cases = cases();
+    let jbig2_at = cases.iter().position(|c| c.name == "jbig2").expect("a jbig2 case");
+    cases[jbig2_at].data = vec![0u8];
+    cases[jbig2_at].name = "broken jbig2";
+    let doc = PdfDocument::from_bytes(pdf(&cases)).expect("fixture parses");
+    let items = extracted(&doc);
+    assert_eq!(items.len(), cases.len() - 1, "every image but the broken one");
+    for (i, item) in items.iter().enumerate() {
+        assert_eq!(item.index, i as i32, "indices run on without a gap");
+    }
+    let kept: Vec<_> = cases.iter().filter(|c| c.name != "broken jbig2").collect();
+    for (item, case) in items.iter().zip(kept) {
+        assert_eq!((item.width, item.height), (case.width as i32, case.height as i32), "{}", case.name);
+    }
+}
+
+/// A Separation image is written in the colour its tint transform gives each
+/// sample, not as the samples themselves: with `/C0 [1] /C1 [0]` on a gray
+/// alternate, sample 0 is no ink and so white. A Dart battery sees only the
+/// PNG; the sample bytes the decoder read are not on any wire.
+#[test]
+fn a_separation_image_is_written_through_its_tint_transform() {
+    let samples: Vec<u8> = (0..16 * 8).map(|i| (i * 2) as u8).collect();
+    let case = Case {
+        name: "separation",
+        dict: "/Width 16 /Height 8 /ColorSpace [/Separation /Spot /DeviceGray \
+               << /FunctionType 2 /Domain [0 1] /C0 [1] /C1 [0] /N 1 >>] /BitsPerComponent 8"
+            .to_string(),
+        data: samples.clone(),
+        width: 16,
+        height: 8,
+        encoding: "raw",
+        color: "other",
+        bits: 8,
+        smask: None,
+    };
+    let doc = PdfDocument::from_bytes(pdf(std::slice::from_ref(&case))).expect("fixture parses");
+    let items = extracted(&doc);
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].color, "other");
+    let (w, h, color, pixels) = decode(&items[0].bytes);
+    assert_eq!((w, h), (16, 8));
+    let rgba = rgba_of(color, &pixels);
+    for (i, (px, sample)) in rgba.chunks_exact(4).zip(&samples).enumerate() {
+        let want = 255 - i32::from(*sample);
+        for channel in &px[..3] {
+            assert!((i32::from(*channel) - want).abs() <= 1, "pixel {i}: sample {sample} gave {channel}, want {want}");
+        }
+    }
 }

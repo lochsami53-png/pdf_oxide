@@ -99,6 +99,8 @@ struct Strips {
     count: u32,
     /// A colour-key `/Mask`: per component sample ranges that are clear.
     colour_key: Option<Vec<(u32, u32)>>,
+    /// The colours a Separation image's samples stand for.
+    tint: Option<Vec<[u8; 3]>>,
 }
 
 impl Strips {
@@ -620,6 +622,7 @@ impl ImageRows {
         if !is_codec {
             let geometry = row_geometry(Some(doc), dict, Some(color_spaces))?;
             let filtered = dict.clone();
+            let tint = super::separation::tint_table(doc, dict, color_spaces);
             let mut dict = dict.clone();
             // The strips are read through the filters, so the extractor sees
             // plain samples.
@@ -647,6 +650,7 @@ impl ImageRows {
                     pixels: Vec::new(),
                     first: 0,
                     count: 0,
+                    tint,
                     colour_key: colour_key.and_then(|ranges| {
                         let parsed = crate::rendering::page_renderer::parse_color_key_mask(
                             ranges,
@@ -1010,6 +1014,10 @@ impl ImageRows {
         let pdf_image =
             extract_image_from_xobject_at(Some(doc), &strip, None, Some(&s.color_spaces), None)?;
         let dynamic = pdf_image.to_dynamic_image()?;
+        let dynamic = match &s.tint {
+            Some(table) => super::separation::tinted(dynamic, table),
+            None => dynamic,
+        };
         if dynamic.width() != width || dynamic.height() != rows {
             return Err(Error::Image(format!(
                 "image strip is {}x{}, expected {}x{}",
