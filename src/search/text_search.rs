@@ -269,7 +269,14 @@ impl TextSearcher {
 
         for (idx, span) in spans.iter().enumerate() {
             let start = full_text.len();
-            full_text.push_str(&span.text);
+            // ── pdf_manipulator patch: a ligature is its letters, as the page's text reads ──
+            for c in span.text.chars() {
+                match crate::text::ligature_processor::get_ligature_components(c) {
+                    Some(letters) => full_text.push_str(letters),
+                    None => full_text.push(c),
+                }
+            }
+            // ── end pdf_manipulator patch ──
             let end = full_text.len();
             positions.push((start, end, idx));
 

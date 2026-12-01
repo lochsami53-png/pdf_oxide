@@ -388,7 +388,8 @@ pub fn search_text(
     #[cfg(feature = "extract")]
     {
         use crate::search::{SearchOptions, TextSearcher};
-        let opts = SearchOptions::default();
+        // The query is the text to find, never a pattern: `One.` names a full stop.
+        let opts = SearchOptions::new().with_literal(true);
         let all_hits = TextSearcher::search_cancellable(doc, query, &opts, cancel)?;
         let hits: Vec<SearchHit> = all_hits
             .into_iter()

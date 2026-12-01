@@ -6388,6 +6388,8 @@ impl PdfDocument {
     ) -> Result<String> {
         let options = crate::converters::ConversionOptions {
             extract_tables: true,
+            // A ligature is its letters, as a search reads it.
+            expand_ligatures: true,
             ..Default::default()
         };
         self.extract_text_with_options_cancellable(page_index, &options, cancel)
@@ -10602,6 +10604,54 @@ impl PdfDocument {
                 .or_else(|| self.resolve_inherited_ff(&dict));
             let ff = ff.unwrap_or(0);
 
+            // ── pdf_manipulator patch: the font size is read before the value, for a list box's lines ──
+            // Parse font size from /DA string
+            let font_size = {
+                let da = dict
+                    .get("DA")
+                    .and_then(|o| match o {
+                        Object::String(s) => Some(Self::decode_pdf_text_string(s)),
+                        _ => None,
+                    })
+                    .or_else(|| self.resolve_inherited_da(&dict));
+
+                match da {
+                    Some(da_str) => {
+                        let size = Self::parse_font_size_from_da(&da_str);
+                        if size <= 0.0 {
+                            // Auto-size: estimate from rect height
+                            (rect.height * 0.7).clamp(6.0, 24.0)
+                        } else {
+                            size
+                        }
+                    },
+                    None => {
+                        // No DA at all: estimate from rect height
+                        (rect.height * 0.7).clamp(6.0, 24.0)
+                    },
+                }
+            };
+
+            // A list box draws its options, one to a line from the top of its
+            // box, as many as the box holds; its /V only marks the selected ones.
+            if ft.as_deref() == Some("Ch") && ff & field_flags::COMBO == 0 {
+                let options = self.choice_option_labels(&dict);
+                let line = font_size * 1.2;
+                let lines = ((rect.height / line) as usize).max(1);
+                for (n, label) in options.into_iter().take(lines).enumerate() {
+                    let top = rect.y + rect.height - line * n as f32;
+                    let bbox = Rect::new(rect.x, top - line, rect.width, line);
+                    spans.push(Self::widget_text_span(
+                        label,
+                        bbox,
+                        font_size,
+                        base_sequence + annots_arr.len() * n + idx,
+                    ));
+                }
+                continue;
+            }
+            // ── end pdf_manipulator patch ──
+
             // Determine display text based on field type
             let display_text = match ft.as_deref() {
                 Some("Tx") => {
@@ -10749,73 +10799,87 @@ impl PdfDocument {
                 },
             };
 
-            // Parse font size from /DA string
-            let font_size = {
-                let da = dict
-                    .get("DA")
-                    .and_then(|o| match o {
-                        Object::String(s) => Some(Self::decode_pdf_text_string(s)),
-                        _ => None,
-                    })
-                    .or_else(|| self.resolve_inherited_da(&dict));
-
-                match da {
-                    Some(da_str) => {
-                        let size = Self::parse_font_size_from_da(&da_str);
-                        if size <= 0.0 {
-                            // Auto-size: estimate from rect height
-                            (rect.height * 0.7).clamp(6.0, 24.0)
-                        } else {
-                            size
-                        }
-                    },
-                    None => {
-                        // No DA at all: estimate from rect height
-                        (rect.height * 0.7).clamp(6.0, 24.0)
-                    },
-                }
-            };
-
-            spans.push(TextSpan {
-                provenance: None,
-                artifact_type: None,
-                text,
-                bbox: rect,
-                // ── pdf_manipulator patch: the name of a span's font is shared ──
-                font_name: String::new().into(),
-                // ── end pdf_manipulator patch ──
-                font_size,
-                font_weight: crate::layout::text_block::FontWeight::Normal,
-                is_italic: false,
-                is_monospace: false,
-                color: crate::layout::text_block::Color {
-                    r: 0.0,
-                    g: 0.0,
-                    b: 0.0,
-                },
-                mcid: None,
-                mcid_scope: None,
-                sequence: base_sequence + idx,
-                split_boundary_before: false,
-                offset_semantic: false,
-                char_spacing: 0.0,
-                word_spacing: 0.0,
-                horizontal_scaling: 100.0,
-                primary_detected: false,
-                char_widths: vec![],
-                char_x_offsets: Vec::new(),
-                heading_level: None,
-                rotation_degrees: 0.0,
-                wmode: 0,
-                text_rise: 0.0,
-                rtl_draw_logical: false,
-                mirrored: false,
-                page_rotation_applied: 0,
-            });
+            // ── pdf_manipulator patch: a widget's span is made in one place ──
+            spans.push(Self::widget_text_span(text, rect, font_size, base_sequence + idx));
+            // ── end pdf_manipulator patch ──
         }
 
         spans
     }
+
+    // ── pdf_manipulator patch: a widget's span is made in one place ──
+    /// A black, upright span of `text` inside `bbox`, the way a widget's
+    /// value or option is laid out with the page's own text.
+    fn widget_text_span(
+        text: String,
+        bbox: crate::geometry::Rect,
+        font_size: f32, sequence: usize) -> TextSpan {
+        TextSpan {
+            provenance: None,
+            artifact_type: None,
+            text,
+            bbox,
+            font_name: String::new().into(),
+            font_size,
+            font_weight: crate::layout::text_block::FontWeight::Normal,
+            is_italic: false,
+            is_monospace: false,
+            color: crate::layout::text_block::Color {
+                r: 0.0,
+                g: 0.0,
+                b: 0.0,
+            },
+            mcid: None,
+            mcid_scope: None,
+            sequence,
+            split_boundary_before: false,
+            offset_semantic: false,
+            char_spacing: 0.0,
+            word_spacing: 0.0,
+            horizontal_scaling: 100.0,
+            primary_detected: false,
+            char_widths: vec![],
+            char_x_offsets: Vec::new(),
+            heading_level: None,
+            rotation_degrees: 0.0,
+            wmode: 0,
+            text_rise: 0.0,
+            rtl_draw_logical: false,
+            mirrored: false,
+            page_rotation_applied: 0,
+        }
+    }
+
+    /// The labels of a choice field's `/Opt` entries: a string is its own
+    /// label, a `[export label]` pair is its label.
+    fn choice_option_labels(
+        &self,
+        dict: &std::collections::HashMap<String, Object>,
+    ) -> Vec<String> {
+        let entries = match dict.get("Opt") {
+            Some(Object::Array(entries)) => entries.clone(),
+            Some(Object::Reference(r)) => match self.load_object(*r) {
+                Ok(Object::Array(entries)) => entries,
+                _ => return Vec::new(),
+            },
+            _ => return Vec::new(),
+        };
+        entries
+            .iter()
+            .filter_map(|entry| {
+                let entry = match entry {
+                    Object::Reference(r) => self.load_object(*r).ok()?,
+                    other => other.clone(),
+                };
+                let label = match &entry {
+                    Object::Array(pair) => pair.get(1).or_else(|| pair.first()),
+                    other => Some(other),
+                };
+                Self::parse_string_value_static(label).filter(|l| !l.trim().is_empty())
+            })
+            .collect()
+    }
+    // ── end pdf_manipulator patch ──
 
     /// Build TextSpan objects from the /Contents field of content-bearing annotations.
     ///
@@ -13482,7 +13546,12 @@ impl PdfDocument {
             return Ok(std::sync::Arc::clone(cached));
         }
         // ── pdf_manipulator patch: the page's operators poll the cancel check ──
-        let spans = self.extract_spans_cancellable(page_index, cancel)?;
+        let mut spans = self.extract_spans_cancellable(page_index, cancel)?;
+        // ── end pdf_manipulator patch ──
+        // ── pdf_manipulator patch: the widgets' values are on the page, so a search reads them as the page's text does ──
+        if !self.is_encrypted_unreadable() {
+            spans.extend(self.extract_widget_spans(page_index));
+        }
         // ── end pdf_manipulator patch ──
         let index = std::sync::Arc::new(crate::search::SearchPageIndex::from_spans(&spans));
         self.search_index
