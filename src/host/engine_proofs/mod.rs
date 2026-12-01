@@ -157,4 +157,6 @@ mod editor_content_sets;
 #[cfg(feature = "rendering")]
 mod editor_field_removals;
 #[cfg(feature = "rendering")]
+mod form_audit_findings;
+#[cfg(feature = "rendering")]
 mod editor_redact_overlay;

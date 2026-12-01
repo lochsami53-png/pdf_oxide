@@ -114,6 +114,20 @@ impl FdfValue {
 
 /// Encode a string as a PDF literal string.
 fn encode_pdf_string(s: &str) -> String {
+    // ── pdf_manipulator patch: a text string is PDFDocEncoding when every
+    // character has a code there, else UTF-16BE with a BOM; either way a hex
+    // string, so the file stays ASCII. ──
+    if !s.is_ascii() {
+        let bytes = pdf_text_bytes(s);
+        let mut hex = String::with_capacity(bytes.len() * 2 + 2);
+        hex.push('<');
+        for b in bytes {
+            hex.push_str(&format!("{b:02X}"));
+        }
+        hex.push('>');
+        return hex;
+    }
+    // ── end pdf_manipulator patch ──
     let mut encoded = String::from("(");
     for c in s.chars() {
         match c {
@@ -129,6 +143,22 @@ fn encode_pdf_string(s: &str) -> String {
     encoded.push(')');
     encoded
 }
+
+// ── pdf_manipulator patch: the bytes of a PDF text string ──
+/// PDFDocEncoding when every character sits at the same code there (ASCII
+/// and U+00A1–U+00FF but U+00AD), else UTF-16BE after a BOM.
+fn pdf_text_bytes(s: &str) -> Vec<u8> {
+    let in_pdfdoc = |c: char| c.is_ascii() || ('\u{a1}'..='\u{ff}').contains(&c) && c != '\u{ad}';
+    if s.chars().all(in_pdfdoc) {
+        return s.chars().map(|c| c as u8).collect();
+    }
+    let mut bytes = vec![0xFE, 0xFF];
+    for unit in s.encode_utf16() {
+        bytes.extend_from_slice(&unit.to_be_bytes());
+    }
+    bytes
+}
+// ── end pdf_manipulator patch ──
 
 /// FDF file writer.
 ///

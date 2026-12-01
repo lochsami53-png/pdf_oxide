@@ -686,6 +686,11 @@ pub fn doc_form_fields(doc: &mut PdfDocument) -> Result<Vec<FormFieldRow>> {
                     }
                     (_, FieldValue::Name(n)) => ("choice", n.clone(), false, Vec::new()),
                     (_, FieldValue::Array(arr)) => ("multiChoice", String::new(), false, arr.clone()),
+                    // A checkbox with no /V (or one the reader could not
+                    // read) is unchecked, never valueless.
+                    (FieldType::Button, FieldValue::None) if field_type == "checkbox" => {
+                        ("checked", String::new(), false, Vec::new())
+                    }
                     (_, FieldValue::None) => ("none", String::new(), false, Vec::new()),
                 };
             let (has_bounds, x, y, width, height) = match f.bounds {

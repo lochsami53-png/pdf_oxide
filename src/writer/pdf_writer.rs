@@ -933,21 +933,10 @@ impl<'a> PageBuilder<'a> {
         let (parent_dict, entries) = group.build_entries(page_ref);
         let page = &mut self.writer.pages[self.page_index];
 
-        // Add the parent field entry (contains group name, value, flags)
-        // The parent is a non-widget field that groups all radio buttons
-        let parent_entry = FormFieldEntry {
-            widget_dict: HashMap::new(), // Parent has no widget (not visible)
-            field_dict: parent_dict,
-            name: group.name().to_string(),
-            rect: Rect::new(0.0, 0.0, 0.0, 0.0), // No visual representation
-            field_type: "Btn".to_string(),
-        };
-        page.form_fields.push(parent_entry);
-
-        // Add child widget entries (the actual radio buttons)
-        for entry in entries {
-            page.form_fields.push(entry);
-        }
+        // ── pdf_manipulator patch: the parent is a non-widget field (group
+        // name, value, flags); the widgets are its kids, linked at write ──
+        page.radio_groups.push((parent_dict, entries));
+        // ── end pdf_manipulator patch ──
         self
     }
 
@@ -1051,6 +1040,11 @@ struct PageData {
     content_builder: ContentStreamBuilder,
     annotations: AnnotationBuilder,
     form_fields: Vec<FormFieldEntry>,
+    // ── pdf_manipulator patch: a radio group is a field with kid widgets ──
+    /// Each radio group: the field's dictionary (the one holding `/T`) and
+    /// its widgets, which the writer links with `/Kids` and `/Parent`.
+    radio_groups: Vec<(HashMap<String, Object>, Vec<FormFieldEntry>)>,
+    // ── end pdf_manipulator patch ──
     /// Per-page `/Tabs` entry: None => reader default. `Some(c)` emits
     /// `/Tabs /c` where `c` is one of R (row), C (column), S (structure).
     /// #393 Bundle D-4.
@@ -1222,6 +1216,9 @@ impl PdfWriter {
             content_builder: ContentStreamBuilder::new(),
             annotations: AnnotationBuilder::new(),
             form_fields: Vec::new(),
+            // ── pdf_manipulator patch ──
+            radio_groups: Vec::new(),
+            // ── end pdf_manipulator patch ──
             tab_order: None,
             page_open_script: None,
             page_close_script: None,
@@ -1427,6 +1424,25 @@ impl PdfWriter {
             }
             form_field_ids.push(page_field_ids);
         }
+        // A radio group's field id and one id per kid widget.
+        let radio_group_ids: Vec<Vec<(u32, Vec<u32>)>> = {
+            let counts: Vec<Vec<usize>> = self
+                .pages
+                .iter()
+                .map(|p| p.radio_groups.iter().map(|(_, kids)| kids.len()).collect())
+                .collect();
+            counts
+                .into_iter()
+                .map(|page| {
+                    page.into_iter()
+                        .map(|kids| {
+                            let field_id = self.alloc_obj_id();
+                            (field_id, (0..kids).map(|_| self.alloc_obj_id()).collect())
+                        })
+                        .collect()
+                })
+                .collect()
+        };
 
         // Build page ObjectRefs for annotation destinations (internal links)
         let page_obj_refs: Vec<ObjectRef> = page_ids
@@ -1591,6 +1607,28 @@ impl PdfWriter {
 
                 form_field_objects.push((field_id, Object::Dictionary(field_dict)));
                 annot_refs.push(Object::Reference(field_ref));
+            }
+
+            // A radio group is one field in the AcroForm holding /Kids; its
+            // widgets are the page's annotations and name the field through
+            // /Parent, never a /T of their own.
+            for (group, (parent_dict, widgets)) in page_data.radio_groups.iter().enumerate() {
+                let (group_id, widget_ids) = &radio_group_ids[i][group];
+                let group_ref = ObjectRef::new(*group_id, 0);
+                let mut kids: Vec<Object> = Vec::with_capacity(widgets.len());
+                for (widget, widget_id) in widgets.iter().zip(widget_ids) {
+                    let mut widget_dict = widget.widget_dict.clone();
+                    widget_dict.insert("P".to_string(), Object::Reference(page_ref));
+                    widget_dict.insert("Parent".to_string(), Object::Reference(group_ref));
+                    let widget_ref = ObjectRef::new(*widget_id, 0);
+                    form_field_objects.push((*widget_id, Object::Dictionary(widget_dict)));
+                    annot_refs.push(Object::Reference(widget_ref));
+                    kids.push(Object::Reference(widget_ref));
+                }
+                let mut group_dict = parent_dict.clone();
+                group_dict.insert("Kids".to_string(), Object::Array(kids));
+                form_field_objects.push((*group_id, Object::Dictionary(group_dict)));
+                all_field_refs.push(group_ref);
             }
 
             // Build Resources dict — Font always, XObject when this

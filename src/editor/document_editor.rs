@@ -9480,11 +9480,30 @@ impl DocumentEditor {
 
         // The object id of every deleted field — `remove_form_field` names the
         // field the caller asked for, which is the terminal/root field itself.
-        let deleted_ids: HashSet<u32> = FormExtractor::extract_fields(&self.source)?
+        // A field's kids are part of it: a radio group's widgets are in the
+        // pages' /Annots, never the group itself, so every descendant goes too.
+        let mut pending: Vec<ObjectRef> = FormExtractor::extract_fields(&self.source)?
             .into_iter()
             .filter(|f| self.deleted_form_fields.contains(&f.full_name))
-            .filter_map(|f| f.object_ref.map(|r| r.id))
+            .filter_map(|f| f.object_ref)
             .collect();
+        let mut deleted_ids: HashSet<u32> = HashSet::new();
+        while let Some(field_ref) = pending.pop() {
+            if !deleted_ids.insert(field_ref.id) {
+                continue;
+            }
+            let kids = match self.source.load_object(field_ref) {
+                Ok(Object::Dictionary(d)) => d.get("Kids").cloned(),
+                _ => None,
+            };
+            let kids = match kids {
+                Some(Object::Reference(r)) => self.source.load_object(r).ok(),
+                other => other,
+            };
+            if let Some(Object::Array(kids)) = kids {
+                pending.extend(kids.iter().filter_map(|k| k.as_reference()));
+            }
+        }
         if deleted_ids.is_empty() {
             return Ok(None);
         }
