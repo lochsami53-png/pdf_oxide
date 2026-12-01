@@ -119,6 +119,29 @@ fn removing_a_radio_group_removes_its_widgets() {
     assert_eq!(page_widgets(&doc), 2, "a widget of the removed group is still on the page");
 }
 
+/// A name byte that PDFDocEncoding leaves undefined (0x9F) reads as U+FFFD,
+/// the way qpdf reads it, and is not dropped.
+///
+/// No Dart battery sees it: the audit compares names with qpdf's only for the
+/// fixtures it holds, and none of them carries an undefined code that is not
+/// part of a UTF-8 sequence.
+#[test]
+fn an_undefined_pdfdoc_code_in_a_name_reads_as_the_replacement_character() {
+    let bytes = write_pdf(&[
+        obj(1, "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [5 0 R] >> >>"),
+        obj(2, "<< /Type /Pages /Kids [3 0 R] /Count 1 >>"),
+        obj(3, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Annots [5 0 R] >>"),
+        obj(
+            5,
+            "<< /Type /Annot /Subtype /Widget /FT /Tx /T <619F62> /Rect [20 20 120 40] /P 3 0 R >>",
+        ),
+    ]);
+    let mut doc = open(&bytes);
+    let rows = doc_form_fields(&mut doc).unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].name, "a\u{FFFD}b");
+}
+
 /// A text string with a non-ASCII character is written as PDFDocEncoding
 /// when every character has a code there, else as UTF-16BE after a BOM.
 ///

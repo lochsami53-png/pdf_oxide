@@ -331,9 +331,11 @@ pub fn decode_pdf_text_string(bytes: &[u8]) -> String {
             return s.to_string();
         }
     }
+    // A code PDFDocEncoding leaves undefined is U+FFFD, never dropped: a
+    // dropped byte makes two different names read the same.
     bytes
         .iter()
-        .filter_map(|&b| crate::fonts::font_dict::pdfdoc_encoding_lookup(b))
+        .map(|&b| crate::fonts::font_dict::pdfdoc_encoding_lookup(b).unwrap_or('\u{FFFD}'))
         .collect()
 }
 // ── end pdf_manipulator patch ──
