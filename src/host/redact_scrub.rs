@@ -427,7 +427,7 @@ fn rewrite_font(
                 for (code, text) in cmap.mappings() {
                     to_unicode.insert(code, text);
                 }
-                cmap_shape = Some((cmap.code_width, cmap.wmode, cmap.notdef_mappings()));
+                cmap_shape = Some((cmap.code_width, cmap.wmode));
             },
             Err(_) => {
                 dict.remove("ToUnicode");
@@ -557,10 +557,10 @@ fn rewrite_font(
         );
     }
     let mut cmap = None;
-    if let (Some(r), Some((code_width, wmode, notdef))) = (cmap_ref, cmap_shape) {
+    if let (Some(r), Some((code_width, wmode))) = (cmap_ref, cmap_shape) {
         if result.to_unicode.len() != to_unicode_len {
             orphans.push(r.id);
-            cmap = Some(cmap_bytes(&result.to_unicode, code_width, wmode, &notdef));
+            cmap = Some(cmap_bytes(&result.to_unicode, code_width, wmode));
         }
     }
     Ok(Some(Rewritten { dict, to_unicode: cmap, procs, char_procs, orphans, descendant }))
@@ -702,12 +702,7 @@ fn rewrite_descendant(
 }
 
 /// A `/ToUnicode` CMap holding `entries`.
-fn cmap_bytes(
-    entries: &BTreeMap<u32, String>,
-    code_width: u8,
-    wmode: u8,
-    notdef: &[(u32, u32, String)],
-) -> Vec<u8> {
+fn cmap_bytes(entries: &BTreeMap<u32, String>, code_width: u8, wmode: u8) -> Vec<u8> {
     let digits = if code_width >= 2 { 4 } else { 2 };
     let utf16 = |text: &str| -> String { text.encode_utf16().map(|u| format!("{u:04X}")).collect() };
     let mut out = String::new();
@@ -726,13 +721,6 @@ fn cmap_bytes(
             out.push_str(&format!("<{code:0digits$X}> <{}>\n", utf16(text)));
         }
         out.push_str("endbfchar\n");
-    }
-    for chunk in notdef.chunks(100) {
-        out.push_str(&format!("{} beginnotdefrange\n", chunk.len()));
-        for (first, last, text) in chunk {
-            out.push_str(&format!("<{first:0digits$X}> <{last:0digits$X}> <{}>\n", utf16(text)));
-        }
-        out.push_str("endnotdefrange\n");
     }
     out.push_str("endcmap\nCMapName currentdict /CMap defineresource pop\nend\nend\n");
     out.into_bytes()

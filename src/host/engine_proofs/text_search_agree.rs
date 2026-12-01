@@ -48,17 +48,25 @@ fn page_with(content: &str, widgets: &[&str]) -> Vec<u8> {
     pdf_from_objects(&objects)
 }
 
-/// The query `One.` names a full stop: it does not match `One ` before the
-/// next word, which a pattern's `.` would.
+/// The query is a regular expression: `One.` matches `One` and any character
+/// after it, `One\.` only a full stop, and a pattern that does not parse is
+/// refused with the pattern named, as the caller's mistake and not the
+/// document's.
 #[test]
-fn search_query_is_literal_text() {
+fn search_query_is_a_regular_expression() {
     let bytes = page_with(
         "BT /F1 12 Tf 20 250 Td (Chapter One) Tj 0 -20 Td (Opening page of Chapter One.) Tj ET\n",
         &[],
     );
     let mut doc = open(bytes);
-    assert_eq!(hits(&mut doc, "One."), 1);
-    assert_eq!(hits(&mut doc, "(One"), 0);
+    assert_eq!(hits(&mut doc, "One."), 2);
+    assert_eq!(hits(&mut doc, r"One\."), 1);
+    assert_eq!(hits(&mut doc, r"\d+"), 0);
+    let refused = search_text(&mut doc, "(One", None, &CancelCheck::none())
+        .err()
+        .expect("an unclosed group is refused");
+    assert!(matches!(refused, crate::error::Error::InvalidOperation(_)), "{refused:?}");
+    assert!(refused.to_string().contains("(One"), "the pattern is named: {refused}");
 }
 
 /// A text field's value is on the page, so a search finds it where
@@ -106,4 +114,12 @@ fn standard_encoding_quotes_and_ligature_read_alike_in_text_and_search() {
     assert_eq!(hits(&mut doc, "\u{2018}"), 1);
     assert_eq!(hits(&mut doc, "fi"), 1);
     assert_eq!(hits(&mut doc, "\u{FB01}"), 0);
+}
+
+/// An empty query names no text, so it finds nothing: a match of no
+/// characters is no hit, however many places it could stand.
+#[test]
+fn an_empty_query_finds_nothing() {
+    let mut doc = open(page_with("BT /F1 12 Tf 20 250 Td (Chapter One) Tj ET\n", &[]));
+    assert_eq!(hits(&mut doc, ""), 0);
 }

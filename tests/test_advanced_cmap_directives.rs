@@ -56,13 +56,10 @@ end
     // Should have mapping for 0x0041
     assert_eq!(cmap.get(&0x0041).as_deref(), Some("A"), "Mapped character should be 'A'");
 
-    // Should have notdef mapping for undefined range
-    assert_eq!(cmap.get(&0x0000).as_deref(), Some("\u{FFFD}"), "Notdef should map to U+FFFD");
-    assert_eq!(
-        cmap.get(&0x0020).as_deref(),
-        Some("\u{FFFD}"),
-        "Notdef range should map to U+FFFD"
-    );
+    // ── pdf_manipulator patch: the value of a notdefrange is a CID, never Unicode ──
+    assert_eq!(cmap.get(&0x0000), None, "A notdefrange maps no Unicode");
+    assert_eq!(cmap.get(&0x0020), None, "A notdefrange maps no Unicode");
+    // ── end pdf_manipulator patch ──
 }
 
 #[test]
@@ -266,10 +263,7 @@ end
     assert_eq!(cmap.get(&0x0050).as_deref(), Some("P"), "bfrange sequential should work");
     assert_eq!(cmap.get(&0x0061).as_deref(), Some("a"), "bfrange sequential should work");
 
-    // notdefrange should provide fallback
-    assert_eq!(
-        cmap.get(&0x0001).as_deref(),
-        Some("\u{FFFD}"),
-        "notdefrange should provide fallback"
-    );
+    // ── pdf_manipulator patch: the value of a notdefrange is a CID, never Unicode ──
+    assert_eq!(cmap.get(&0x0001), None, "notdefrange maps no Unicode");
+    // ── end pdf_manipulator patch ──
 }

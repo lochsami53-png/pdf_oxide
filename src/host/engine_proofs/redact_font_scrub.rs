@@ -252,3 +252,60 @@ fn the_structure_element_of_redacted_marked_content_loses_its_strings() {
         );
     }
 }
+
+/// The `notdefrange` of a `/ToUnicode` CMap maps no code to Unicode: a font
+/// whose CMap has one, and whose surviving text shows codes 1 and 2 that it
+/// covers, is scrubbed to a CMap with no entry for either code, and the saved
+/// page reads no `AB` from them. No battery reads the CMap bytes of a file.
+#[test]
+fn a_notdefrange_is_not_written_back_as_mappings() {
+    let mut cmap = to_unicode();
+    let end = cmap.len() - b"endcmap end end\n".len();
+    cmap.truncate(end);
+    cmap.extend_from_slice(
+        b"1 beginnotdefrange <0001> <0002> <0041> endnotdefrange\nendcmap end end\n",
+    );
+    let source = write_pdf(&[
+        obj(1, "<< /Type /Catalog /Pages 2 0 R >>"),
+        obj(2, "<< /Type /Pages /Kids [3 0 R] /Count 1 >>"),
+        obj(
+            3,
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] \
+             /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>",
+        ),
+        stream(
+            4,
+            b"BT /F1 12 Tf 1 0 0 1 20 150 Tm (QXZ) Tj 1 0 0 1 20 60 Tm (PUBLIC) Tj \
+              1 0 0 1 20 30 Tm (\\001\\002) Tj ET\n",
+        ),
+        obj(
+            5,
+            &format!(
+                "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /FirstChar 65 /LastChar 90 \
+                 /Widths {} /ToUnicode 6 0 R >>",
+                widths()
+            ),
+        ),
+        stream(6, &cmap),
+    ]);
+    for garbage_collect in [true, false] {
+        let mut editor = open_editor_from_bytes(&source, "font_scrub_notdef");
+        editor.add_redaction(0, BOX, Some(RED)).unwrap();
+        let report = editor.apply_redactions_destructive(Default::default()).unwrap();
+        assert_eq!(report.fonts_scrubbed, 1, "the report names the font");
+        let out = save(&mut editor, garbage_collect);
+        let doc = PdfDocument::from_bytes(out).unwrap();
+
+        let (_, font) = font_of(&doc, 0);
+        let reference = font.get("ToUnicode").unwrap().as_reference().unwrap();
+        let data = doc.load_object(reference).unwrap().decode_stream_data().unwrap();
+        let written = parse_tounicode_cmap(&data).unwrap();
+        assert_eq!(written.get(&1), None, "gc={garbage_collect}: code 1 was written back");
+        assert_eq!(written.get(&2), None, "gc={garbage_collect}: code 2 was written back");
+        assert!(!contains(&data, b"<0001>"), "gc={garbage_collect}: code 1 is in the CMap");
+        assert!(!contains(&data, b"<0002>"), "gc={garbage_collect}: code 2 is in the CMap");
+        let text = doc.extract_text(0).unwrap();
+        assert!(!text.contains("AB"), "gc={garbage_collect}: the page reads {text:?}");
+        assert!(text.contains("PUBLIC"));
+    }
+}

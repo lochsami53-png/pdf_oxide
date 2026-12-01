@@ -220,8 +220,9 @@ end
     // Explicit mapping takes precedence
     assert_eq!(cmap.get(&0x00010000).as_deref(), Some("\u{4E00}"));
 
-    // Fallback for unmapped codes in range
-    assert_eq!(cmap.get(&0x00000001).as_deref(), Some("\u{FFFD}"));
+    // ── pdf_manipulator patch: the value of a notdefrange is a CID, never Unicode ──
+    assert_eq!(cmap.get(&0x00000001), None);
+    // ── end pdf_manipulator patch ──
 }
 
 #[test]
