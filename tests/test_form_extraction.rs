@@ -326,27 +326,28 @@ fn test_extract_text_form_fields_inline() {
     );
 }
 
+// ── pdf_manipulator patch: a checked box adds the text its appearance draws, never a marker ──
 #[test]
 fn test_widget_spans_checkbox_checked() {
-    // Checked checkboxes should render as [x]
     let bytes = create_form_pdf_bytes();
     let (_temp, doc) = open_pdf_from_bytes(&bytes);
 
     let text = doc.extract_text(0).expect("Failed to extract text");
 
     assert!(
-        text.contains("[x]"),
-        "Checked checkbox should render as '[x]' in extracted text.\nGot: {}",
+        !text.contains("[x]"),
+        "Checked checkbox must not add a '[x]' marker to extracted text.\nGot: {}",
         text
     );
 }
+// ── end pdf_manipulator patch ──
 
 #[test]
 fn test_widget_spans_checkbox_unchecked() {
     // An UNCHECKED checkbox carries no text and must NOT emit a "[ ]" marker
     // (CORPUS-1): that synthetic noise made pdf_oxide diverge from pdftotext /
-    // PyMuPDF on AcroForm-heavy PDFs. Only the meaningful checked state "[x]"
-    // is surfaced (see test_widget_spans_checkbox_checked).
+    // PyMuPDF on AcroForm-heavy PDFs. Neither state adds a marker
+    // (see test_widget_spans_checkbox_checked).
     let bytes = create_form_pdf_bytes();
     let (_temp, doc) = open_pdf_from_bytes(&bytes);
 
@@ -523,16 +524,14 @@ fn test_save_incremental_persists_checkbox() {
         || matches!(val, FieldValue::Name(n) if n == "Yes");
     assert!(is_checked, "Checkbox should be checked after save, got {:?}", val);
 
-    // Also verify [x] in extract_text
+    // ── pdf_manipulator patch: a checked box adds no marker to the text ──
     let text = reopened.extract_text(0).expect("extract text");
-    // Count [x] — should have at least 2 (agree was already checked, newsletter now checked)
-    let checked_count = text.matches("[x]").count();
     assert!(
-        checked_count >= 2,
-        "Expected at least 2 [x] in text, got {}.\nText: {}",
-        checked_count,
+        !text.contains("[x]"),
+        "A checked box must not add a '[x]' marker.\nText: {}",
         text
     );
+    // ── end pdf_manipulator patch ──
 }
 
 #[test]

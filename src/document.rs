@@ -10474,7 +10474,8 @@ impl PdfDocument {
     }
 
     fn extract_widget_spans(&self, page_index: usize) -> Vec<TextSpan> {
-        use crate::extractors::forms::field_flags;
+        // ── pdf_manipulator patch: a widget's text is what its appearance draws ──
+        // ── end pdf_manipulator patch ──
         use crate::geometry::Rect;
 
         let page_obj = match self.get_page(page_index) {
@@ -10498,6 +10499,9 @@ impl PdfDocument {
 
         let mut spans = Vec::new();
         let base_sequence = 1_000_000; // high sequence number so widget spans sort after content spans at same Y
+        // ── pdf_manipulator patch: a widget's text is what its appearance draws ──
+        let needs_appearances = self.form_needs_appearances();
+        // ── end pdf_manipulator patch ──
 
         for (idx, annot_obj) in annots_arr.iter().enumerate() {
             let annot_ref = match annot_obj {
@@ -10632,13 +10636,17 @@ impl PdfDocument {
                 }
             };
 
-            // A list box draws its options, one to a line from the top of its
-            // box, as many as the box holds; its /V only marks the selected ones.
-            if ft.as_deref() == Some("Ch") && ff & field_flags::COMBO == 0 {
-                let options = self.choice_option_labels(&dict);
-                let line = font_size * 1.2;
-                let lines = ((rect.height / line) as usize).max(1);
-                for (n, label) in options.into_iter().take(lines).enumerate() {
+            // The text a widget adds is what its appearance draws. A widget
+            // with no appearance, or a form that sets /NeedAppearances, is
+            // drawn from its value, one line to a text, as a viewer draws it.
+            let line = font_size * 1.2;
+            let visible = ((rect.height / line) as usize).max(1);
+            let mut lines =
+                self.widget_text_lines(&dict, ft.as_deref(), ff, needs_appearances, visible);
+            if lines.len() == 1 {
+                spans.push(Self::widget_text_span(lines.remove(0), rect, font_size, base_sequence + idx));
+            } else {
+                for (n, label) in lines.into_iter().enumerate() {
                     let top = rect.y + rect.height - line * n as f32;
                     let bbox = Rect::new(rect.x, top - line, rect.width, line);
                     spans.push(Self::widget_text_span(
@@ -10648,159 +10656,7 @@ impl PdfDocument {
                         base_sequence + annots_arr.len() * n + idx,
                     ));
                 }
-                continue;
             }
-            // ── end pdf_manipulator patch ──
-
-            // Determine display text based on field type
-            let display_text = match ft.as_deref() {
-                Some("Tx") => {
-                    // Text field: use /V string value
-                    if ff & field_flags::PASSWORD != 0 {
-                        // Password field: render as asterisks
-                        Some("********".to_string())
-                    } else {
-                        let value = Self::parse_string_value_static(dict.get("V"))
-                            .or_else(|| self.resolve_inherited_field_value(&dict));
-                        match value {
-                            Some(v) if !v.trim().is_empty() => {
-                                // Bound the value to the widget's visual
-                                // capacity. Multi-line text-area fields
-                                // can hold scrollable content far larger
-                                // than the bbox visually renders; per
-                                // spec §12.7.4.3 `/V` is the field's
-                                // data, but `extract_text` semantics
-                                // target what would be visible on the
-                                // page. Truncate keeps the rendered
-                                // portion and drops the overflow.
-                                Some(Self::truncate_to_widget_capacity(v.trim().to_string(), &rect))
-                            },
-                            _ => {
-                                // Fallback: try AP stream text. Truncate
-                                // to bbox capacity — some PDFs reuse a
-                                // single Form XObject for many widgets'
-                                // `/AP /N`, pointing every widget's
-                                // appearance at the page-background
-                                // content; without the cap each widget
-                                // would extract that content once.
-                                self.extract_text_from_ap_stream(&dict).and_then(|t| {
-                                    let t = t.trim().to_string();
-                                    if t.is_empty() {
-                                        return None;
-                                    }
-                                    Some(Self::truncate_to_widget_capacity(t, &rect))
-                                })
-                            },
-                        }
-                    }
-                },
-                Some("Btn") => {
-                    if ff & field_flags::PUSH_BUTTON != 0 {
-                        // Push button: caption is in /MK /CA per PDF Spec
-                        // ISO 32000-1:2008 §12.5.6.19 (Appearance Characteristics
-                        // Dictionary). Extracting it lets screen readers
-                        // text-extraction consumers see the button label.
-                        dict.get("MK")
-                            .and_then(|mk| mk.as_dict())
-                            .and_then(|mk| Self::parse_string_value_static(mk.get("CA")))
-                            .and_then(|s| {
-                                let t = s.trim().to_string();
-                                if t.is_empty() {
-                                    None
-                                } else {
-                                    Some(t)
-                                }
-                            })
-                    } else {
-                        // Checkbox or radio button
-                        let value = Self::parse_string_value_static(dict.get("V"))
-                            .or_else(|| self.resolve_inherited_field_value(&dict));
-                        let is_checked = match &value {
-                            Some(v) => {
-                                let v_lower = v.to_ascii_lowercase();
-                                v_lower != "off" && !v_lower.is_empty()
-                            },
-                            None => false,
-                        };
-                        if is_checked {
-                            // A checked box is meaningful state worth surfacing.
-                            Some("[x]".to_string())
-                        } else {
-                            // An UNCHECKED box carries no text. Emitting "[ ]"
-                            // here injected noise that pdftotext/PyMuPDF never
-                            // produce — the dominant cause of pdf_oxide being
-                            // the sole outlier on AcroForm-heavy PDFs in the
-                            // cross-corpus sweep (CORPUS-1). Emit nothing.
-                            None
-                        }
-                    }
-                },
-                Some("Ch") => {
-                    // Choice field: use /V selected value
-                    let value = dict.get("V");
-                    match value {
-                        Some(Object::Array(arr)) => {
-                            // Multiple selections: join with ", "
-                            let items: Vec<String> = arr
-                                .iter()
-                                .filter_map(|item| Self::parse_string_value_static(Some(item)))
-                                .collect();
-                            if items.is_empty() {
-                                None
-                            } else {
-                                Some(items.join(", "))
-                            }
-                        },
-                        other => Self::parse_string_value_static(other)
-                            .or_else(|| self.resolve_inherited_field_value(&dict))
-                            .and_then(|v| {
-                                let t = v.trim().to_string();
-                                if t.is_empty() {
-                                    None
-                                } else {
-                                    Some(t)
-                                }
-                            }),
-                    }
-                },
-                Some("Sig") => {
-                    // Signature field: skip (no user-visible text)
-                    None
-                },
-                _ => {
-                    // Unknown field type: try /V as text
-                    Self::parse_string_value_static(dict.get("V"))
-                        .or_else(|| self.resolve_inherited_field_value(&dict))
-                        .and_then(|v| {
-                            let t = v.trim().to_string();
-                            if t.is_empty() {
-                                None
-                            } else {
-                                Some(t)
-                            }
-                        })
-                },
-            };
-
-            let text = match display_text {
-                Some(t) if !t.is_empty() => t,
-                _ => {
-                    // CORPUS-5: a widget with no extractable /V value (notably a
-                    // signature field, /FT /Sig) often carries its VISIBLE text
-                    // in the /AP/N appearance stream (e.g. "Firmato
-                    // elettronicamente da ..."). pdftotext / PyMuPDF surface it;
-                    // fall back to the appearance stream so it isn't dropped.
-                    // Fields that DO yield a /V value take the arm above, so this
-                    // never double-extracts.
-                    match self.extract_text_from_ap_stream(&dict) {
-                        Some(ap) if !ap.trim().is_empty() => ap.trim().to_string(),
-                        _ => continue,
-                    }
-                },
-            };
-
-            // ── pdf_manipulator patch: a widget's span is made in one place ──
-            spans.push(Self::widget_text_span(text, rect, font_size, base_sequence + idx));
             // ── end pdf_manipulator patch ──
         }
 
@@ -10849,6 +10705,100 @@ impl PdfDocument {
             page_rotation_applied: 0,
         }
     }
+
+    // ── pdf_manipulator patch: a widget's text is what its appearance draws ──
+    /// The AcroForm dictionary, when the document has one.
+    fn acro_form_dict(&self) -> Option<std::collections::HashMap<String, Object>> {
+        let root = self.catalog().ok()?;
+        let acro_form = match root.as_dict()?.get("AcroForm")? {
+            Object::Reference(r) => self.load_object(*r).ok()?,
+            other => other.clone(),
+        };
+        acro_form.as_dict().cloned()
+    }
+
+    /// The AcroForm's `/DR`, which draws an appearance that has no
+    /// resources of its own.
+    fn form_default_resources(&self) -> Option<Object> {
+        self.acro_form_dict()?.get("DR").cloned()
+    }
+
+    /// Whether the AcroForm asks readers to draw every field from its value
+    /// (`/NeedAppearances true`), which makes the stored appearances stale.
+    fn form_needs_appearances(&self) -> bool {
+        matches!(
+            self.acro_form_dict().and_then(|d| d.get("NeedAppearances").cloned()),
+            Some(Object::Boolean(true))
+        )
+    }
+
+    /// Whether the widget stores a normal appearance (`/AP /N`).
+    fn widget_has_appearance(&self, dict: &std::collections::HashMap<String, Object>) -> bool {
+        let ap = match dict.get("AP") {
+            Some(Object::Reference(r)) => self.load_object(*r).ok(),
+            Some(other) => Some(other.clone()),
+            None => None,
+        };
+        ap.as_ref().and_then(|a| a.as_dict()).is_some_and(|a| a.contains_key("N"))
+    }
+
+    /// The lines a widget adds to the page text. A widget with a normal
+    /// appearance adds what that appearance draws for its state, and a widget
+    /// with none, or in a form that needs appearances, adds what a viewer
+    /// draws from its value: a text field its value, a password field one
+    /// `*` for each character, a combo box its selected values, a list box
+    /// the first `visible` of its options, a push button its caption, and a
+    /// check box, radio button or signature nothing.
+    fn widget_text_lines(
+        &self,
+        dict: &std::collections::HashMap<String, Object>,
+        ft: Option<&str>,
+        ff: u32,
+        needs_appearances: bool,
+        visible: usize,
+    ) -> Vec<String> {
+        use crate::extractors::forms::field_flags;
+
+        let trimmed = |text: String| Some(text.trim().to_string()).filter(|t| !t.is_empty());
+        if self.widget_has_appearance(dict) && !needs_appearances {
+            return self
+                .extract_text_from_ap_stream(dict)
+                .and_then(trimmed)
+                .into_iter()
+                .collect();
+        }
+        let value = || {
+            Self::parse_string_value_static(dict.get("V"))
+                .or_else(|| self.resolve_inherited_field_value(dict))
+                .and_then(trimmed)
+        };
+        match ft {
+            Some("Tx") if ff & field_flags::PASSWORD != 0 => {
+                value().map(|v| "*".repeat(v.chars().count())).into_iter().collect()
+            },
+            Some("Btn") if ff & field_flags::PUSH_BUTTON != 0 => dict
+                .get("MK")
+                .and_then(|mk| mk.as_dict())
+                .and_then(|mk| Self::parse_string_value_static(mk.get("CA")))
+                .and_then(trimmed)
+                .into_iter()
+                .collect(),
+            Some("Btn") | Some("Sig") => Vec::new(),
+            Some("Ch") if ff & field_flags::COMBO == 0 => {
+                self.choice_option_labels(dict).into_iter().take(visible).collect()
+            },
+            Some("Ch") => match dict.get("V") {
+                Some(Object::Array(selected)) => selected
+                    .iter()
+                    .filter_map(|item| Self::parse_string_value_static(Some(item)))
+                    .filter_map(trimmed)
+                    .collect(),
+                _ => value().into_iter().collect(),
+            },
+            _ => value().into_iter().collect(),
+        }
+    }
+    // ── end pdf_manipulator patch ──
 
     /// The labels of a choice field's `/Opt` entries: a string is its own
     /// label, a `[export label]` pair is its label.
@@ -11340,10 +11290,24 @@ impl PdfDocument {
         // Get /N (Normal appearance) — can be a stream ref or a dictionary of states
         let n_obj = ap_dict.get("N")?;
         // ── pdf_manipulator patch: a stream is its dictionary and an extent that reads itself ──
-        let (n_ref, n_stream) = match n_obj {
-            Object::Reference(r) => (*r, self.load_object(*r).ok()?),
-            _ => return None, // N must be a reference to a stream
+        // A dictionary of states (a check box) holds one stream for each state
+        // its `/AS` can name; the stream of the current state is drawn.
+        let n_obj = match n_obj {
+            Object::Reference(r) => match self.load_object(*r).ok()? {
+                states @ Object::Dictionary(_) => states,
+                _ => n_obj.clone(),
+            },
+            other => other.clone(),
         };
+        let n_ref = match &n_obj {
+            Object::Reference(r) => *r,
+            Object::Dictionary(states) => {
+                let state = annot_dict.get("AS").and_then(|s| s.as_name())?;
+                states.get(state)?.as_reference()?
+            },
+            _ => return None, // N must be a stream or a dictionary of states
+        };
+        let n_stream = self.load_object(n_ref).ok()?;
 
         // Verify it's a stream (has a dict with stream data)
         let n_dict = n_stream.as_dict()?;
@@ -11380,7 +11344,10 @@ impl PdfDocument {
         // the AP stream — try the annotation's /DR or parent page resources
         // — means we can't decode fonts, so bail.
         {
-            let resources = n_dict.get("Resources")?;
+            // ── pdf_manipulator patch: an appearance with no resources of its own draws with the form's /DR ──
+            let form_resources = self.form_default_resources();
+            let resources = n_dict.get("Resources").or(form_resources.as_ref())?;
+            // ── end pdf_manipulator patch ──
             let res_obj = if let Some(r) = resources.as_reference() {
                 self.load_object(r)
                     .ok()
@@ -11413,40 +11380,8 @@ impl PdfDocument {
         Some(text)
     }
 
-    /// Char-count capacity for what physically fits inside a widget
-    /// bbox at body font sizes. Per PDF spec §12.7.4.3 the field's
-    /// value is `/V`; the appearance stream is visual rendering
-    /// only. When we fall back to AP extraction the result must be
-    /// bounded by what the widget could visually show — PDFs that
-    /// reuse a single Form XObject for many widgets' `/AP /N` would
-    /// otherwise dump the shared content once per widget, and
-    /// scrollable multi-line text fields hold far more characters
-    /// in `/V` than ever render at once.
-    ///
-    /// Heuristic: ~14 chars per cm² at body font sizes. At PDF
-    /// 72 dpi (1 pt = 0.0353 cm), the formula
-    /// `capacity = 0.0175 * w_pt * h_pt + 64` applies; the constant
-    /// term absorbs short labels where the area estimate alone is
-    /// too tight to even hold the field's name.
-    fn widget_text_capacity(bbox: &crate::geometry::Rect) -> usize {
-        let area = bbox.width.max(0.0) * bbox.height.max(0.0);
-        (0.0175 * area) as usize + 64
-    }
-
-    /// Truncate `text` to the widget's visual capacity. If `text`
-    /// already fits, returns it unchanged. Used to bound AP-fallback
-    /// extraction (and other content paths) so a single widget can't
-    /// dump page-background prose or scrollable field internals into
-    /// the page text.
-    fn truncate_to_widget_capacity(text: String, bbox: &crate::geometry::Rect) -> String {
-        let cap = Self::widget_text_capacity(bbox);
-        let n = text.chars().count();
-        if n <= cap {
-            return text;
-        }
-        text.chars().take(cap).collect()
-    }
-
+    // ── pdf_manipulator patch: a widget's text is what its appearance draws; no cut of our own ──
+    // ── end pdf_manipulator patch ──
     /// Walk /Parent chain to find inherited /FT (field type) value.
     fn resolve_inherited_ft(
         &self,
