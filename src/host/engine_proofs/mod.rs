@@ -140,6 +140,7 @@ mod table_rulings;
 mod text_dense_baseline;
 #[cfg(feature = "rendering")]
 mod text_render_modes;
+mod text_search_agree;
 mod text_tj_chunks;
 #[cfg(feature = "rendering")]
 mod watermark_positions;

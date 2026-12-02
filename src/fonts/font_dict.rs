@@ -6102,11 +6102,15 @@ pub(crate) fn standard_encoding_lookup(encoding: &str, code: u8) -> Option<Strin
             // Using ISO-8859-1 fallback here would produce wrong characters for ligatures,
             // smart quotes, accents, and other typographic characters.
             if (32..=126).contains(&code) {
-                // Most codes in 32–126 match ASCII, with one notable exception:
+                // Most codes in 32–126 match ASCII, with two exceptions:
                 // 0x27 = "quoteright" → U+2019 (RIGHT SINGLE QUOTATION MARK)
+                // 0x60 = "quoteleft" → U+2018 (LEFT SINGLE QUOTATION MARK)
                 // All other printable ASCII codes are identity-mapped.
                 let ch = match code {
                     0x27 => '\u{2019}', // quoteright
+                    // ── pdf_manipulator patch: 0x60 is the left quote of StandardEncoding, not the grave accent ──
+                    0x60 => '\u{2018}', // quoteleft
+                    // ── end pdf_manipulator patch ──
                     _ => code as char,
                 };
                 Some(ch.to_string())

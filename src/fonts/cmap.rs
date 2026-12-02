@@ -6,7 +6,6 @@
 //!
 //! Phase 4, Task 4.4
 //! Phase 4.1: Advanced CMap Directives support
-//!   - beginnotdefrange sections (fallback for unmapped characters)
 //!   - Escape sequences for special characters (space, tab, newline, etc.)
 //!   - Flexible whitespace in CMap syntax
 //!
@@ -48,7 +47,6 @@ struct RangeEntry {
 /// Optimized storage for efficient lookups:
 /// - `chars`: HashMap for individual bfchar mappings (direct lookup O(1))
 /// - `ranges`: Sorted Vec of range entries for binary search (O(log n))
-/// - `notdef_ranges`: Sorted Vec for fallback mappings
 /// - `code_width`: Maximum code width in bytes (1 or 2), from `begincodespacerange`
 ///
 /// Keys are character codes (typically 1-4 bytes), values are Unicode strings.
@@ -59,8 +57,8 @@ pub struct CMap {
     chars: HashMap<u32, String>,
     /// Range mappings for O(log n) binary search lookups
     ranges: Vec<RangeEntry>,
-    /// Undefined range fallbacks for unmapped codes
-    notdef_ranges: Vec<RangeEntry>,
+    // ── pdf_manipulator patch: no notdef ranges: a ToUnicode CMap holds bfchar and bfrange only ──
+    // ── end pdf_manipulator patch ──
     /// Maximum character code width in bytes, derived from `begincodespacerange`.
     ///
     /// - `1` (default) means single-byte codes (standard simple fonts).
@@ -95,8 +93,7 @@ impl CMap {
         std::mem::size_of::<Self>()
             + self.chars.capacity() * 32
             + self.chars.values().map(|s| s.capacity().max(16)).sum::<usize>()
-            + (self.ranges.capacity() + self.notdef_ranges.capacity())
-                * std::mem::size_of::<RangeEntry>()
+            + self.ranges.capacity() * std::mem::size_of::<RangeEntry>()
     }
     // ── end pdf_manipulator patch ──
 
@@ -105,7 +102,6 @@ impl CMap {
     /// 1. `chars` (bfchar + non-contiguous bfrange entries) — O(1), borrowed.
     /// 2. `ranges` (compressed contiguous bfranges) — O(log n) binary search;
     ///    the value is computed (`target + (code - start)`), so owned.
-    /// 3. `notdef_ranges` fallback.
     ///
     /// `chars` is checked first and holds the document-order-correct value for
     /// any code a later `bfchar` redefined (§9.10.3); `ranges` only holds
@@ -131,15 +127,9 @@ impl CMap {
             }
         }
 
-        for range in &self.notdef_ranges {
-            if range.start <= *code && *code <= range.end {
-                if let Some(s) = self.chars.get(&range.target) {
-                    return Some(std::borrow::Cow::Borrowed(s));
-                }
-            }
-        }
-
+        // ── pdf_manipulator patch: no notdef-range fallback: a notdef range's value is a CID ──
         None
+        // ── end pdf_manipulator patch ──
     }
 
     /// Collapse long contiguous runs in `chars` into `ranges`, cutting the
@@ -150,19 +140,16 @@ impl CMap {
     /// redefined already holds the document-order-correct value (§9.10.3)
     /// — compressing it cannot change semantics. A run is collapsed only when
     /// both the code and its single-char codepoint are contiguous and the run
-    /// is long enough to be worth it; multi-char (ligature) values and
-    /// notdef-range targets are left in `chars`.
+    /// is long enough to be worth it; multi-char (ligature) values are left
+    /// in `chars`.
     fn compress_sequential_ranges(&mut self) {
         const MIN_RUN: usize = 256;
 
-        let notdef_targets: std::collections::HashSet<u32> =
-            self.notdef_ranges.iter().map(|r| r.target).collect();
-
+        // ── pdf_manipulator patch: no notdef targets to leave out of the runs ──
         // (code, codepoint) for single-char entries, sorted by code.
         let mut singles: Vec<(u32, u32)> = self
             .chars
             .iter()
-            .filter(|(c, _)| !notdef_targets.contains(c))
             .filter_map(|(&c, s)| {
                 let mut it = s.chars();
                 match (it.next(), it.next()) {
@@ -171,6 +158,7 @@ impl CMap {
                 }
             })
             .collect();
+        // ── end pdf_manipulator patch ──
         if singles.len() < MIN_RUN {
             return;
         }
@@ -217,23 +205,20 @@ impl CMap {
         out
     }
 
-    /// The fallback ranges, as `(first code, last code, text)`.
-    pub fn notdef_mappings(&self) -> Vec<(u32, u32, String)> {
-        self.notdef_ranges
-            .iter()
-            .filter_map(|r| self.chars.get(&r.target).map(|s| (r.start, r.end, s.clone())))
-            .collect()
-    }
     // ── end pdf_manipulator patch ──
 
     /// Check if the CMap is empty.
     pub fn is_empty(&self) -> bool {
-        self.chars.is_empty() && self.ranges.is_empty() && self.notdef_ranges.is_empty()
+        // ── pdf_manipulator patch: no notdef ranges to count ──
+        self.chars.is_empty() && self.ranges.is_empty()
+        // ── end pdf_manipulator patch ──
     }
 
     /// Get the number of mappings.
     pub fn len(&self) -> usize {
-        self.chars.len() + self.ranges.len() + self.notdef_ranges.len()
+        // ── pdf_manipulator patch: no notdef ranges to count ──
+        self.chars.len() + self.ranges.len()
+        // ── end pdf_manipulator patch ──
     }
 
     /// Create a new empty CMap.
@@ -241,7 +226,6 @@ impl CMap {
         CMap {
             chars: HashMap::new(),
             ranges: Vec::new(),
-            notdef_ranges: Vec::new(),
             code_width: 1,
             wmode: 0,
         }
@@ -686,28 +670,8 @@ pub fn parse_tounicode_cmap(data: &[u8]) -> Result<CMap> {
         }
     }
 
-    // Parse beginnotdefrange sections (Phase 4.1)
-    // Format: <srcCodeLo> <srcCodeHi> <dstString>
-    // Maps a range of codes to a single Unicode character (fallback for unmapped codes)
-    for section in extract_sections(&content, "beginnotdefrange", "endnotdefrange") {
-        // ── pdf_manipulator patch: every range entry is read, wherever the line breaks fall ──
-        for entry in range_entries(section) {
-            if let Some(mappings) = parse_notdefrange_line(entry) {
-                // ── end pdf_manipulator patch ──
-                log::trace!("ToUnicode notdefrange: {} mappings parsed", mappings.len());
-                for (src, dst) in mappings {
-                    // Only insert if not already mapped (normal mappings take precedence)
-                    // For notdefrange, we need to check if source is already mapped
-                    if !cmap.chars.contains_key(&src) {
-                        // ── pdf_manipulator patch: a mapping that cannot be stored is a typed error ──
-                        cmap.insert(src, dst)?;
-                        // ── end pdf_manipulator patch ──
-                    }
-                }
-            }
-        }
-    }
-
+    // ── pdf_manipulator patch: a ToUnicode CMap maps with bfchar and bfrange only; the value of a notdefrange is a CID, never Unicode ──
+    // ── end pdf_manipulator patch ──
     cmap.compress_sequential_ranges();
     Ok(cmap)
 }
@@ -1112,53 +1076,8 @@ fn parse_bfrange_line(line: &str) -> Option<Vec<(u32, String)>> {
     None
 }
 
-/// Parse a notdefrange line: `<start> <end> <dst>`
-///
-/// Phase 4.1 addition: Support for beginnotdefrange sections
-///
-/// Example: `<0000> <0040> <FFFD>` maps codes 0x0000-0x0040 to U+FFFD (replacement character)
-/// for unmapped character codes (fallback/notdef handling).
-///
-/// Unlike bfrange, notdefrange only supports the sequential format (not arrays).
-/// Notdefrange mappings are applied only to codes not already mapped by bfchar/bfrange.
-fn parse_notdefrange_line(line: &str) -> Option<Vec<(u32, String)>> {
-    static RE_SEQ: std::sync::LazyLock<Regex> =
-        std::sync::LazyLock::new(|| Regex::new(r"<([^>]*)>\s*<([^>]*)>\s*<([^>]*)>").unwrap());
-
-    if let Some(caps) = RE_SEQ.captures(line) {
-        let start_str = caps[1].trim().replace(char::is_whitespace, "");
-        let end_str = caps[2].trim().replace(char::is_whitespace, "");
-        let dst_str = caps[3].trim();
-
-        let start = u32::from_str_radix(&start_str, 16).ok()?;
-        let end = u32::from_str_radix(&end_str, 16).ok()?;
-
-        // Parse destination - try escape sequence first, then hex
-        let dst = if let Some(escape) = parse_escape_sequence(&format!("<{}>", dst_str)) {
-            escape
-        } else {
-            let dst_hex = dst_str.replace(char::is_whitespace, "");
-            let dst_code = u32::from_str_radix(&dst_hex, 16).ok()?;
-            if dst_code > 0xFFFF {
-                // Try surrogate pair decoding first, then direct code point
-                decode_utf16_surrogate_pair(dst_code)
-                    .or_else(|| char::from_u32(dst_code).map(|ch| ch.to_string()))?
-            } else {
-                char::from_u32(dst_code)?.to_string()
-            }
-        };
-
-        let mut result = Vec::new();
-        let range_size = end.saturating_sub(start).min(10000); // Safety limit
-        for i in 0..=range_size {
-            let src = start.wrapping_add(i);
-            result.push((src, dst.clone()));
-        }
-        return Some(result);
-    }
-
-    None
-}
+// ── pdf_manipulator patch: the notdefrange line parser is gone; a ToUnicode CMap does not read notdefrange ──
+// ── end pdf_manipulator patch ──
 
 /// Parse a CID to Unicode mapping (simplified version for CID fonts).
 ///

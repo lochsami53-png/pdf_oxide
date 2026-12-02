@@ -388,6 +388,17 @@ pub fn search_text(
     #[cfg(feature = "extract")]
     {
         use crate::search::{SearchOptions, TextSearcher};
+        // An empty pattern matches at every position, which no caller wants.
+        if query.is_empty() {
+            return Ok(SearchResult { hits: Vec::new() });
+        }
+        // The query is a regular expression; one that does not parse is the
+        // caller's mistake, not the document's.
+        if let Err(why) = regex::Regex::new(query) {
+            return Err(Error::InvalidOperation(format!(
+                "search query {query:?} is not a valid regular expression: {why}"
+            )));
+        }
         let opts = SearchOptions::default();
         let all_hits = TextSearcher::search_cancellable(doc, query, &opts, cancel)?;
         let hits: Vec<SearchHit> = all_hits
