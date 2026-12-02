@@ -9,6 +9,7 @@ mod band_proof;
 #[cfg(feature = "rendering")]
 mod cancel_at_every_poll;
 mod alone;
+mod builder_page_fonts;
 mod cancel_job;
 mod cancel_polls;
 mod content_inline;
