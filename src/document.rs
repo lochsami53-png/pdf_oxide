@@ -10705,6 +10705,7 @@ impl PdfDocument {
             page_rotation_applied: 0,
         }
     }
+    // ── end pdf_manipulator patch ──
 
     // ── pdf_manipulator patch: a widget's text is what its appearance draws ──
     /// The AcroForm dictionary, when the document has one.
@@ -10800,6 +10801,7 @@ impl PdfDocument {
     }
     // ── end pdf_manipulator patch ──
 
+    // ── pdf_manipulator patch: a choice field's option labels ──
     /// The labels of a choice field's `/Opt` entries: a string is its own
     /// label, a `[export label]` pair is its label.
     fn choice_option_labels(
