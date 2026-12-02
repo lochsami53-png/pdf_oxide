@@ -101,6 +101,9 @@ struct Strips {
     colour_key: Option<Vec<(u32, u32)>>,
     /// The colours a Separation image's samples stand for.
     tint: Option<Vec<[u8; 4]>>,
+    /// The tint transform of a non-indexed DeviceN image, which takes the
+    /// samples of each pixel in place of the extractor.
+    devicen: Option<super::separation::DeviceNTint>,
     /// The bytes the last strip read from the stream: fewer than it asked for
     /// where the stream ended, and the rest of the strip is padding.
     served: usize,
@@ -639,6 +642,8 @@ impl ImageRows {
             let geometry = row_geometry(Some(doc), dict, Some(color_spaces))?;
             let filtered = dict.clone();
             let tint = super::separation::tint_table(doc, dict, color_spaces);
+            let devicen = super::separation::DeviceNTint::open(doc, dict, color_spaces);
+            let components = devicen.as_ref().map_or(geometry.components, |d| d.inks);
             let mut dict = dict.clone();
             // The strips are read through the filters, so the extractor sees
             // plain samples.
@@ -667,16 +672,17 @@ impl ImageRows {
                     first: 0,
                     count: 0,
                     tint,
+                    devicen,
                     served: 0,
                     colour_key: colour_key.and_then(|ranges| {
                         let parsed = crate::rendering::page_renderer::parse_color_key_mask(
                             ranges,
-                            geometry.components,
+                            components,
                         );
                         if parsed.is_none() {
                             log::debug!(
                                 "Ignoring malformed color-key /Mask array (ncomp={})",
-                                geometry.components
+                                components
                             );
                         }
                         parsed
@@ -711,6 +717,11 @@ impl ImageRows {
 
         let pdf_image = extract_image_from_xobject_at(Some(doc), xobject, None, Some(color_spaces), target)?;
         let mut raster = pdf_image.to_dynamic_image_covering(target)?;
+        // A DCT or JPEG 2000 image in a Separation space holds the gray ramp
+        // too, and takes the table's colours as a raw one does.
+        if let Some(table) = super::separation::tint_table(doc, dict, color_spaces) {
+            raster = super::separation::tinted(raster, &table);
+        }
         // A colour-key /Mask is tested against the raw samples, which a JPEG
         // 2000 decode still holds beside the picture. Where a sample is in
         // range the pixel is made clear in the raster itself, so that the
@@ -1062,13 +1073,27 @@ impl ImageRows {
         s.served = filled;
         let mut dict = s.dict.clone();
         dict.insert("Height".to_string(), Object::Integer(i64::from(rows)));
-        let strip = Object::stream(dict, data);
-        let pdf_image =
-            extract_image_from_xobject_at(Some(doc), &strip, None, Some(&s.color_spaces), None)?;
-        let dynamic = pdf_image.to_dynamic_image()?;
-        let dynamic = match &s.tint {
-            Some(table) => super::separation::tinted(dynamic, table),
-            None => dynamic,
+        // A DeviceN image's samples go through its tint transform directly:
+        // the extractor reads them as CMYK, or leaves them packed for any
+        // other count of inks.
+        let (dynamic, pdf_image) = match &mut s.devicen {
+            Some(devicen) => {
+                let key = s.colour_key.as_deref();
+                let painted =
+                    devicen.paint(doc, &s.color_spaces, &data, (width, rows, s.row_bytes), key)?;
+                (painted, None)
+            },
+            None => {
+                let strip = Object::stream(dict, data);
+                let pdf_image =
+                    extract_image_from_xobject_at(Some(doc), &strip, None, Some(&s.color_spaces), None)?;
+                let dynamic = pdf_image.to_dynamic_image()?;
+                let dynamic = match &s.tint {
+                    Some(table) => super::separation::tinted(dynamic, table),
+                    None => dynamic,
+                };
+                (dynamic, Some(pdf_image))
+            },
         };
         if dynamic.width() != width || dynamic.height() != rows {
             return Err(Error::Image(format!(
@@ -1087,7 +1112,8 @@ impl ImageRows {
             crate::cancel::poll()?;
             dynamic_row(&dynamic, r, output, &mut s.pixels[r as usize * stride..(r as usize + 1) * stride]);
         }
-        if let (Some(ranges), Output::Rgba) = (&s.colour_key, output) {
+        // A DeviceN image has its colour key applied while it is painted.
+        if let (Some(ranges), Output::Rgba, Some(pdf_image)) = (&s.colour_key, output, &pdf_image) {
             if pdf_image.samples_are_raw() {
                 apply_colour_key(&pdf_image, ranges, &mut s.pixels);
             } else {
@@ -1689,7 +1715,10 @@ impl ImageCursor {
     /// image of the reserved `/None` colorant, which paints nothing.
     pub(crate) fn tint_has_alpha(&self) -> bool {
         match &self.base.kind {
-            Kind::Strips(s) => s.tint.as_deref().is_some_and(super::separation::has_alpha),
+            Kind::Strips(s) => {
+                s.tint.as_deref().is_some_and(super::separation::has_alpha)
+                    || s.devicen.as_ref().is_some_and(super::separation::DeviceNTint::is_clear)
+            },
             _ => false,
         }
     }

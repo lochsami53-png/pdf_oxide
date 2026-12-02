@@ -91,6 +91,144 @@ pub(crate) fn tinted(raster: DynamicImage, table: &[[u8; 4]]) -> DynamicImage {
     }
 }
 
+/// Colours a [`DeviceNTint`] keeps before it empties its cache: a bound on
+/// the memory a strip-by-strip read holds, whatever the image.
+const CACHE_LIMIT: usize = 1 << 16;
+
+/// A non-indexed DeviceN image: every pixel holds one sample for each ink,
+/// and the tint transform maps the tuple to the alternate space, through the
+/// same resolver a page's colours go through.
+///
+/// A tuple's colour is kept in a cache, since the same few tuples repeat in
+/// most images; the cache is emptied at [`CACHE_LIMIT`] entries and never
+/// holds more than that.
+pub(crate) struct DeviceNTint {
+    space: Object,
+    /// The number of inks, which is the number of samples a pixel holds.
+    pub(crate) inks: usize,
+    bits: usize,
+    /// The `/Decode` range of each ink.
+    decode: Vec<(f32, f32)>,
+    /// Every colorant is the reserved `/None`: the image paints nothing.
+    clear: bool,
+    cache: HashMap<Vec<u16>, [u8; 3]>,
+}
+
+impl DeviceNTint {
+    /// The tint of the image `dict` when its colour space is DeviceN with a
+    /// tint transform the resolver evaluates, else `None` and the image is
+    /// read as any other.
+    pub(crate) fn open(
+        doc: &PdfDocument,
+        dict: &HashMap<String, Object>,
+        color_spaces: &HashMap<String, Object>,
+    ) -> Option<Self> {
+        let space = resolve_image_color_space(Some(doc), dict, Some(color_spaces)).ok()?;
+        let array = space.as_array()?;
+        if array.first()?.as_name() != Some("DeviceN") {
+            return None;
+        }
+        let names = array.get(1)?.as_array()?;
+        let inks = names.len();
+        let bits = dict.get("BitsPerComponent").and_then(Object::as_integer).unwrap_or(8);
+        let bits = usize::try_from(bits).ok().filter(|b| matches!(b, 1 | 2 | 4 | 8 | 16))?;
+        let number = |o: &Object| o.as_real().or_else(|| o.as_integer().map(|i| i as f64));
+        let decode = match dict.get("Decode").and_then(Object::as_array) {
+            Some(values) if values.len() == inks * 2 => values
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|pair| Some((number(&pair[0])? as f32, number(&pair[1])? as f32)))
+                .collect::<Option<Vec<_>>>()?,
+            _ => vec![(0.0, 1.0); inks],
+        };
+        let clear = names.iter().all(|name| name.as_name() == Some("None"));
+        let tint = Self { space, inks, bits, decode, clear, cache: HashMap::new() };
+        let ctx = ResolutionContext::new(doc, color_spaces);
+        resolve_rgba(&ctx, &tint.space, &vec![0.0; inks])?;
+        Some(tint)
+    }
+
+    /// Whether the image paints nothing at all.
+    pub(crate) fn is_clear(&self) -> bool {
+        self.clear
+    }
+
+    /// The raw sample `index` of a row, as the stream stores it.
+    fn sample(&self, row: &[u8], index: usize) -> u16 {
+        match self.bits {
+            8 => u16::from(row[index]),
+            16 => u16::from_be_bytes([row[index * 2], row[index * 2 + 1]]),
+            bits => {
+                let at = index * bits;
+                (u16::from(row[at / 8]) >> (8 - bits - at % 8)) & ((1 << bits) - 1)
+            },
+        }
+    }
+
+    /// The rows of `data` (`rows` rows of `row_bytes` bytes, `width` pixels
+    /// each) in the colours of the tint transform. With `key`, a pixel whose
+    /// samples lie in every range is clear, for an image of 8-bit samples.
+    pub(crate) fn paint(
+        &mut self,
+        doc: &PdfDocument,
+        color_spaces: &HashMap<String, Object>,
+        data: &[u8],
+        (width, rows, row_bytes): (u32, u32, usize),
+        key: Option<&[(u32, u32)]>,
+    ) -> crate::error::Result<DynamicImage> {
+        let ctx = ResolutionContext::new(doc, color_spaces);
+        let top = ((1u32 << self.bits) - 1) as f32;
+        let key = key.filter(|_| self.bits == 8);
+        let alpha = self.clear || key.is_some();
+        let mut out = Vec::with_capacity(width as usize * rows as usize * if alpha { 4 } else { 3 });
+        let mut raw = vec![0u16; self.inks];
+        let mut bytes = vec![0u8; self.inks];
+        for row in data.chunks_exact(row_bytes).take(rows as usize) {
+            crate::cancel::poll()?;
+            for x in 0..width as usize {
+                for (ink, value) in raw.iter_mut().enumerate() {
+                    *value = self.sample(row, x * self.inks + ink);
+                }
+                let rgb = match self.cache.get(raw.as_slice()) {
+                    Some(rgb) => *rgb,
+                    None => {
+                        let tints: Vec<f32> = raw
+                            .iter()
+                            .zip(&self.decode)
+                            .map(|(&v, &(lo, hi))| lo + f32::from(v) / top * (hi - lo))
+                            .collect();
+                        let [r, g, b, _] = resolve_rgba(&ctx, &self.space, &tints).ok_or_else(|| {
+                            crate::error::Error::Image("DeviceN tint transform cannot be evaluated".to_string())
+                        })?;
+                        if self.cache.len() >= CACHE_LIMIT {
+                            self.cache.clear();
+                        }
+                        self.cache.insert(raw.clone(), [r, g, b]);
+                        [r, g, b]
+                    },
+                };
+                out.extend_from_slice(&rgb);
+                if alpha {
+                    for (byte, &value) in bytes.iter_mut().zip(&raw) {
+                        *byte = value as u8;
+                    }
+                    let masked = key.is_some_and(|ranges| {
+                        crate::rendering::page_renderer::color_key_pixel_masked(&bytes, ranges)
+                    });
+                    out.push(if self.clear || masked { 0 } else { 255 });
+                }
+            }
+        }
+        let shape = || crate::error::Error::Image("DeviceN strip does not fit its rows".to_string());
+        if alpha {
+            image::RgbaImage::from_raw(width, rows, out).map(DynamicImage::ImageRgba8).ok_or_else(shape)
+        } else {
+            image::RgbImage::from_raw(width, rows, out).map(DynamicImage::ImageRgb8).ok_or_else(shape)
+        }
+    }
+}
+
 /// The palette of an Indexed image whose base is the Separation or DeviceN
 /// space `base`, as RGB bytes: each entry's `inks` tint bytes go through the
 /// tint transform. `None` when the base is neither, or a tint cannot be
