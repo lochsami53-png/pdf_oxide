@@ -118,7 +118,7 @@ fn encode_pdf_string(s: &str) -> String {
     // character has a code there, else UTF-16BE with a BOM; either way a hex
     // string, so the file stays ASCII. ──
     if !s.is_ascii() {
-        let bytes = pdf_text_bytes(s);
+        let bytes = crate::host::text_string::encode_pdf_text_string(s);
         let mut hex = String::with_capacity(bytes.len() * 2 + 2);
         hex.push('<');
         for b in bytes {
@@ -144,21 +144,6 @@ fn encode_pdf_string(s: &str) -> String {
     encoded
 }
 
-// ── pdf_manipulator patch: the bytes of a PDF text string ──
-/// PDFDocEncoding when every character sits at the same code there (ASCII
-/// and U+00A1–U+00FF but U+00AD), else UTF-16BE after a BOM.
-fn pdf_text_bytes(s: &str) -> Vec<u8> {
-    let in_pdfdoc = |c: char| c.is_ascii() || ('\u{a1}'..='\u{ff}').contains(&c) && c != '\u{ad}';
-    if s.chars().all(in_pdfdoc) {
-        return s.chars().map(|c| c as u8).collect();
-    }
-    let mut bytes = vec![0xFE, 0xFF];
-    for unit in s.encode_utf16() {
-        bytes.extend_from_slice(&unit.to_be_bytes());
-    }
-    bytes
-}
-// ── end pdf_manipulator patch ──
 
 /// FDF file writer.
 ///

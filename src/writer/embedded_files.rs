@@ -248,7 +248,9 @@ impl EmbeddedFile {
 
         // File name (F is the generic name, UF is Unicode name)
         dict.insert("F".to_string(), Object::text_string(&self.name));
-        dict.insert("UF".to_string(), Object::String(encode_utf16_be(&self.name)));
+        // ── pdf_manipulator patch: /UF is a text string like /F: PDFDocEncoding when the name fits ──
+        dict.insert("UF".to_string(), Object::text_string(&self.name));
+        // ── end pdf_manipulator patch ──
 
         // Description
         if let Some(ref desc) = self.description {
@@ -359,16 +361,6 @@ fn md5_hash(data: &[u8]) -> Vec<u8> {
     hasher.finalize().to_vec()
 }
 
-/// Encode a string as UTF-16BE with BOM for PDF Unicode strings.
-fn encode_utf16_be(s: &str) -> Vec<u8> {
-    let mut result = vec![0xFE, 0xFF]; // UTF-16BE BOM
-    for c in s.encode_utf16() {
-        result.push((c >> 8) as u8);
-        result.push((c & 0xFF) as u8);
-    }
-    result
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -431,13 +423,6 @@ mod tests {
         } else {
             panic!("Params should be a dictionary");
         }
-    }
-
-    #[test]
-    fn test_encode_utf16_be() {
-        let result = encode_utf16_be("test");
-        assert_eq!(&result[0..2], &[0xFE, 0xFF]); // BOM
-        assert!(result.len() > 2);
     }
 
     #[cfg(feature = "legacy-crypto")]

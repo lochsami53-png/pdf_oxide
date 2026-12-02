@@ -104,9 +104,10 @@ fn encode_empty_string() {
 
 #[test]
 fn encode_null_byte_boundary() {
-    // U+0000 should encode as byte 0x00 (PDFDocEncoding path)
+    // ── pdf_manipulator patch: code 0x00 is undefined in PDFDocEncoding, so U+0000 is UTF-16BE ──
     let bytes = encode_pdf_text_string("\u{0000}");
-    assert_eq!(bytes, &[0x00]);
+    assert_eq!(bytes, &[0xFE, 0xFF, 0x00, 0x00]);
+    // ── end pdf_manipulator patch ──
 }
 
 // ---------------------------------------------------------------------------

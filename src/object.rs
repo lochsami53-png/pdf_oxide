@@ -266,86 +266,16 @@ impl std::fmt::Display for ObjectRef {
     }
 }
 
-/// Encode a Rust `&str` as a PDF text string byte sequence.
-///
-/// Uses PDFDocEncoding (direct code-point byte) for strings whose characters
-/// all fall within U+0000–U+00FF.  Falls back to UTF-16BE with leading BOM
-/// (`0xFE 0xFF`) for any string that contains a code point above U+00FF.
-///
-/// This is the encoding required by ISO 32000-2 §7.9.2 for all PDF text
-/// strings (metadata fields, annotation text, bookmark titles, form field
-/// values, page-label prefixes, etc.).
-pub fn encode_pdf_text_string(s: &str) -> Vec<u8> {
-    if s.chars().all(|c| (c as u32) <= 0x00FF) {
-        s.chars().map(|c| c as u8).collect()
-    } else {
-        let mut buf = vec![0xFE_u8, 0xFF];
-        for unit in s.encode_utf16() {
-            buf.push((unit >> 8) as u8);
-            buf.push((unit & 0xFF) as u8);
-        }
-        buf
-    }
-}
-
-// ── pdf_manipulator patch: shared PDF text-string decoder ──
-/// Decode a PDF text string byte sequence (ISO 32000-1 §7.9.2.2) to text.
-///
-/// The inverse of [`encode_pdf_text_string`], plus the tolerances every
-/// major reader applies to real-world files:
-/// - `FE FF` BOM → UTF-16BE (the spec's Unicode branch)
-/// - `FF FE` BOM → UTF-16LE (not in the spec, but produced in the wild)
-/// - `EF BB BF` BOM → UTF-8 (legal since ISO 32000-2, PDF 2.0)
-/// - no BOM, valid UTF-8 with non-ASCII bytes → UTF-8. The spec says
-///   PDFDocEncoding here, but LibreOffice-class producers write raw
-///   UTF-8 field names and values; decoding them as PDFDocEncoding
-///   yields mojibake that breaks fill-by-name. Pure ASCII is identical
-///   under both readings, and PDFDocEncoding high-byte sequences are
-///   almost never coincidentally valid UTF-8.
-/// - anything else → PDFDocEncoding (Appendix D.2 table).
-///
-/// Every read of a /T, /V, /Title-class string must go through this one
-/// function — a second ad-hoc decode (e.g. `from_utf8_lossy`) is how the
-/// fill path and the flatten path end up disagreeing about a field name.
-pub fn decode_pdf_text_string(bytes: &[u8]) -> String {
-    if bytes.len() >= 2 && bytes[0] == 0xFE && bytes[1] == 0xFF {
-        let units: Vec<u16> = bytes[2..]
-            .chunks_exact(2)
-            .map(|c| u16::from_be_bytes([c[0], c[1]]))
-            .collect();
-        return String::from_utf16_lossy(&units);
-    }
-    if bytes.len() >= 2 && bytes[0] == 0xFF && bytes[1] == 0xFE {
-        let units: Vec<u16> = bytes[2..]
-            .chunks_exact(2)
-            .map(|c| u16::from_le_bytes([c[0], c[1]]))
-            .collect();
-        return String::from_utf16_lossy(&units);
-    }
-    if bytes.len() >= 3 && bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF {
-        // UTF-8 with BOM — a legal third encoding since ISO 32000-2 §7.9.2.2.
-        return String::from_utf8_lossy(&bytes[3..]).into_owned();
-    }
-    if bytes.iter().any(|&b| b > 0x7F) {
-        if let Ok(s) = std::str::from_utf8(bytes) {
-            return s.to_string();
-        }
-    }
-    // A code PDFDocEncoding leaves undefined is U+FFFD, never dropped: a
-    // dropped byte makes two different names read the same.
-    bytes
-        .iter()
-        .map(|&b| crate::fonts::font_dict::pdfdoc_encoding_lookup(b).unwrap_or('\u{FFFD}'))
-        .collect()
-}
+// ── pdf_manipulator patch: the one text-string codec lives in host::text_string ──
+pub use crate::host::text_string::{decode_pdf_text_string, encode_pdf_text_string};
 // ── end pdf_manipulator patch ──
 
 impl Object {
     /// Create a PDF text string object from a Rust string.
     ///
     /// Accepts `&str`, `String`, or any type that implements `AsRef<str>`.
-    /// Encodes using PDFDocEncoding for characters within U+0000–U+00FF,
-    /// or UTF-16BE with BOM for strings that contain characters above U+00FF.
+    /// Encodes using PDFDocEncoding when every character has a code there,
+    /// or UTF-16BE with BOM otherwise.
     pub fn text_string(s: impl AsRef<str>) -> Self {
         Object::String(encode_pdf_text_string(s.as_ref()))
     }
@@ -1390,8 +1320,10 @@ mod tests {
 
     #[test]
     fn test_encode_pdf_text_string_all_latin1_supplement() {
-        // Verify every character U+0080–U+00FF maps to its code-point byte
-        for cp in 0x80_u32..=0xFF {
+        // ── pdf_manipulator patch: U+0080–U+00A0 and U+00AD have no PDFDocEncoding code ──
+        // Verify every character U+00A1–U+00FF but the soft hyphen maps to its code-point byte
+        for cp in (0xA1_u32..=0xFF).filter(|&cp| cp != 0xAD) {
+            // ── end pdf_manipulator patch ──
             let ch = char::from_u32(cp).unwrap();
             let s: String = ch.into();
             let bytes = encode_pdf_text_string(&s);

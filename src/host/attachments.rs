@@ -167,17 +167,4 @@ fn stream_facts(doc: &PdfDocument, stream: &Object) -> (i64, String) {
     (size, mime)
 }
 
-/// A PDF text string as Rust text. Attachment names and descriptions are
-/// text strings (§7.9.2.2): UTF-16BE when they carry the byte-order mark,
-/// PDFDoc-encoded bytes otherwise.
-fn text_string(bytes: &[u8]) -> String {
-    if bytes.len() >= 2 && bytes[0] == 0xFE && bytes[1] == 0xFF {
-        let units: Vec<u16> = bytes[2..]
-            .chunks_exact(2)
-            .map(|c| u16::from_be_bytes([c[0], c[1]]))
-            .collect();
-        String::from_utf16_lossy(&units)
-    } else {
-        bytes.iter().map(|&b| b as char).collect()
-    }
-}
+use super::text_string::decode_pdf_text_string as text_string;

@@ -92,36 +92,9 @@ impl Timer {
 // ── pdf_manipulator patch: MAX_STRUCT_ELEMENTS is removed; the tree is walked, not capped ──
 // ── end pdf_manipulator patch ──
 
-/// Decode a PDF text string (UTF-16BE/LE with BOM, or PDFDocEncoding).
-fn decode_pdf_text_string(bytes: &[u8]) -> String {
-    if bytes.len() >= 2 && bytes[0] == 0xFE && bytes[1] == 0xFF {
-        // UTF-16BE with BOM
-        let utf16_pairs: Vec<u16> = bytes[2..]
-            .as_chunks::<2>()
-            .0
-            .iter()
-            .map(|c| u16::from_be_bytes([c[0], c[1]]))
-            .collect();
-        String::from_utf16(&utf16_pairs)
-            .unwrap_or_else(|_| String::from_utf8_lossy(bytes).to_string())
-    } else if bytes.len() >= 2 && bytes[0] == 0xFF && bytes[1] == 0xFE {
-        // UTF-16LE with BOM
-        let utf16_pairs: Vec<u16> = bytes[2..]
-            .as_chunks::<2>()
-            .0
-            .iter()
-            .map(|c| u16::from_le_bytes([c[0], c[1]]))
-            .collect();
-        String::from_utf16(&utf16_pairs)
-            .unwrap_or_else(|_| String::from_utf8_lossy(bytes).to_string())
-    } else {
-        // PDFDocEncoding
-        bytes
-            .iter()
-            .filter_map(|&b| crate::fonts::font_dict::pdfdoc_encoding_lookup(b))
-            .collect()
-    }
-}
+// ── pdf_manipulator patch: the one text-string codec lives in host::text_string ──
+use crate::host::text_string::decode_pdf_text_string;
+// ── end pdf_manipulator patch ──
 
 /// Helper function to resolve an object (handles both direct objects and references).
 fn resolve_object(document: &PdfDocument, obj: &Object) -> Result<Object, Error> {

@@ -16,6 +16,7 @@ mod content_stream;
 mod determinism;
 mod encrypted_streams;
 mod executor_state;
+mod text_string_codec;
 #[cfg(feature = "native-bridge")]
 mod executor_isolation;
 mod heap_counts;

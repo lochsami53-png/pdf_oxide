@@ -159,25 +159,9 @@ impl PageLabelExtractor {
 
     /// Decode a PDF string that may be UTF-16BE (with BOM) or PDFDocEncoding.
     fn decode_text_string(bytes: &[u8]) -> Option<String> {
-        if bytes.len() >= 2 && bytes[0] == 0xFE && bytes[1] == 0xFF {
-            // UTF-16BE with BOM
-            let utf16_bytes = &bytes[2..];
-            let utf16_pairs: Vec<u16> = utf16_bytes
-                .as_chunks::<2>()
-                .0
-                .iter()
-                .map(|chunk| u16::from_be_bytes([chunk[0], chunk[1]]))
-                .collect();
-            String::from_utf16(&utf16_pairs).ok()
-        } else {
-            // PDFDocEncoding - use proper character mapping
-            Some(
-                bytes
-                    .iter()
-                    .filter_map(|&b| crate::fonts::font_dict::pdfdoc_encoding_lookup(b))
-                    .collect(),
-            )
-        }
+        // ── pdf_manipulator patch: the one text-string codec lives in host::text_string ──
+        Some(crate::host::text_string::decode_pdf_text_string(bytes))
+        // ── end pdf_manipulator patch ──
     }
 
     /// Parse a page label dictionary.

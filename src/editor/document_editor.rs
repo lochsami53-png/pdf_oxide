@@ -5775,7 +5775,9 @@ impl DocumentEditor {
                 let mut sorted_refs = embedded_file_refs.clone();
                 sorted_refs.sort_by(|a, b| a.0.cmp(&b.0));
                 for (name, ref_) in sorted_refs {
-                    names_array.push(Object::String(name.as_bytes().to_vec()));
+                    // ── pdf_manipulator patch: a name-tree key is a text string ──
+                    names_array.push(Object::text_string(&name));
+                    // ── end pdf_manipulator patch ──
                     names_array.push(Object::Reference(ref_));
                 }
 

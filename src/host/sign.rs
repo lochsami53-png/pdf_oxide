@@ -505,8 +505,8 @@ fn build_sig_dict(signer: &crate::signatures::PdfSigner, obj_num: u32, signed_at
 }
 
 /// A PDF text string literal (ISO 32000-1 §7.9.2.2): `\`, `(` and `)`
-/// escaped inside `( … )`; text with any non-ASCII character written as
-/// UTF-16BE with a BOM in hex form.
+/// escaped inside `( … )`; text with any non-ASCII character written in hex
+/// form, as the bytes of the text-string codec.
 #[cfg(feature = "signatures")]
 fn pdf_literal(s: &str) -> String {
     if s.is_ascii() {
@@ -524,10 +524,10 @@ fn pdf_literal(s: &str) -> String {
         out.push(')');
         out
     } else {
-        let units: Vec<u16> = std::iter::once(0xFEFF)
-            .chain(s.encode_utf16())
+        let hex: String = super::text_string::encode_pdf_text_string(s)
+            .iter()
+            .map(|b| format!("{b:02X}"))
             .collect();
-        let hex: String = units.iter().map(|u| format!("{u:04X}")).collect();
         format!("<{hex}>")
     }
 }
@@ -600,14 +600,15 @@ mod tests {
     }
 
     #[test]
-    fn pdf_literal_writes_non_ascii_text_as_utf16be_hex() {
-        assert_eq!(pdf_literal("Zürich"), "<FEFF005A00FC0072006900630068>");
+    fn pdf_literal_writes_non_ascii_text_as_codec_hex() {
+        assert_eq!(pdf_literal("Zürich"), "<5AFC72696368>");
+        assert_eq!(pdf_literal("Z中"), "<FEFF005A4E2D>");
     }
 
     #[test]
     fn pdf_literal_escapes_inside_a_mixed_string() {
         // One non-ASCII character switches the whole literal to hex form,
         // where `(` and `)` need no escaping.
-        assert_eq!(pdf_literal("Zü(ch)"), "<FEFF005A00FC0028006300680029>");
+        assert_eq!(pdf_literal("Zü(ch)"), "<5AFC28636829>");
     }
 }

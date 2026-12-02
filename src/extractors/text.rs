@@ -17106,10 +17106,11 @@ mod tests {
     }
 
     #[test]
-    fn test_decode_pdfdocencoding_undefined_9f_is_dropped() {
-        // 0x9F is undefined in PDFDocEncoding — must be silently dropped.
+    fn test_decode_pdfdocencoding_undefined_9f_is_replaced() {
+        // ── pdf_manipulator patch: an undefined code reads as U+FFFD, never dropped ──
         let result = TextExtractor::decode_pdf_text_string(&[0x41, 0x9F, 0x42]);
-        assert_eq!(result, "AB", "0x9F is undefined in PDFDocEncoding and must be dropped");
+        assert_eq!(result, "A\u{FFFD}B", "0x9F is undefined in PDFDocEncoding");
+        // ── end pdf_manipulator patch ──
     }
 
     #[test]

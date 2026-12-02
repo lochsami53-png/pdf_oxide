@@ -5942,69 +5942,13 @@ fn zapf_dingbats_encoding_lookup(code: u8) -> Option<char> {
     }
 }
 
-/// Look up a character in PDFDocEncoding.
-///
-/// PDFDocEncoding is a superset of ISO Latin-1 used as the default encoding
-/// for PDF text strings and metadata (bookmarks, annotations, document info).
-///
-/// Codes 0-127 are identical to ASCII.
-/// Codes 128-159 have special mappings (different from ISO Latin-1).
-/// Codes 160-255 are identical to ISO Latin-1.
-///
-/// # PDF Spec Reference
-///
-/// ISO 32000-1:2008, Appendix D.2, Table D.2, page 994
-///
-/// # Arguments
-///
-/// * `code` - The byte code to look up (0-255)
-///
-/// # Returns
-///
-/// The Unicode character for this code, or None for undefined codes
+// ── pdf_manipulator patch: PDFDocEncoding is the one table in host::text_string ──
+/// Look up a character in PDFDocEncoding (ISO 32000-1 Annex D.3, Table D.2);
+/// `None` for a code the table leaves undefined.
 pub fn pdfdoc_encoding_lookup(code: u8) -> Option<char> {
-    match code {
-        // ASCII range (0-127)
-        0x00..=0x7F => Some(code as char),
-
-        // PDFDocEncoding special range (128-159)
-        0x80 => Some('•'),        // bullet
-        0x81 => Some('†'),        // dagger
-        0x82 => Some('‡'),        // daggerdbl
-        0x83 => Some('…'),        // ellipsis
-        0x84 => Some('—'),        // emdash
-        0x85 => Some('–'),        // endash
-        0x86 => Some('ƒ'),        // florin
-        0x87 => Some('⁄'),        // fraction
-        0x88 => Some('‹'),        // guilsinglleft
-        0x89 => Some('›'),        // guilsinglright
-        0x8A => Some('−'),        // minus (different from hyphen!)
-        0x8B => Some('‰'),        // perthousand
-        0x8C => Some('„'),        // quotedblbase
-        0x8D => Some('"'),        // quotedblleft
-        0x8E => Some('"'),        // quotedblright
-        0x8F => Some('\u{2018}'), // quoteleft (left single quotation mark)
-        0x90 => Some('\u{2019}'), // quoteright (right single quotation mark)
-        0x91 => Some('‚'),        // quotesinglbase
-        0x92 => Some('™'),        // trademark
-        0x93 => Some('ﬁ'),        // fi ligature
-        0x94 => Some('ﬂ'),        // fl ligature
-        0x95 => Some('Ł'),        // Lslash
-        0x96 => Some('Œ'),        // OE
-        0x97 => Some('Š'),        // Scaron
-        0x98 => Some('Ÿ'),        // Ydieresis
-        0x99 => Some('Ž'),        // Zcaron
-        0x9A => Some('ı'),        // dotlessi
-        0x9B => Some('ł'),        // lslash
-        0x9C => Some('œ'),        // oe
-        0x9D => Some('š'),        // scaron
-        0x9E => Some('ž'),        // zcaron
-        0x9F => None,             // undefined
-
-        // ISO Latin-1 range (160-255) - direct mapping
-        0xA0..=0xFF => Some(code as char),
-    }
+    crate::host::text_string::pdfdoc_char(code)
 }
+// ── end pdf_manipulator patch ──
 
 /// Look up a character in a standard PDF encoding.
 ///
@@ -9498,9 +9442,11 @@ mod tests {
 
     #[test]
     fn test_pdfdoc_encoding_ascii_range() {
-        assert_eq!(pdfdoc_encoding_lookup(0x00), Some('\0'));
+        // ── pdf_manipulator patch: 0x00 and 0x7F are undefined in Table D.2 ──
+        assert_eq!(pdfdoc_encoding_lookup(0x00), None);
         assert_eq!(pdfdoc_encoding_lookup(0x41), Some('A'));
-        assert_eq!(pdfdoc_encoding_lookup(0x7F), Some('\x7F'));
+        assert_eq!(pdfdoc_encoding_lookup(0x7F), None);
+        // ── end pdf_manipulator patch ──
     }
 
     #[test]
@@ -9519,7 +9465,9 @@ mod tests {
 
     #[test]
     fn test_pdfdoc_encoding_latin1_range() {
-        assert_eq!(pdfdoc_encoding_lookup(0xA0), Some('\u{00A0}')); // NBSP
+        // ── pdf_manipulator patch: 0xA0 is the Euro sign in Table D.2 ──
+        assert_eq!(pdfdoc_encoding_lookup(0xA0), Some('\u{20AC}'));
+        // ── end pdf_manipulator patch ──
         assert_eq!(pdfdoc_encoding_lookup(0xFF), Some('\u{00FF}')); // ydieresis
     }
 
