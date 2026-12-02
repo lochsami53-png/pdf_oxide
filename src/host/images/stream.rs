@@ -99,6 +99,11 @@ struct Strips {
     count: u32,
     /// A colour-key `/Mask`: per component sample ranges that are clear.
     colour_key: Option<Vec<(u32, u32)>>,
+    /// The colours a Separation image's samples stand for.
+    tint: Option<Vec<[u8; 4]>>,
+    /// The bytes the last strip read from the stream: fewer than it asked for
+    /// where the stream ended, and the rest of the strip is padding.
+    served: usize,
 }
 
 impl Strips {
@@ -131,10 +136,10 @@ pub(crate) fn fax_gray(
     let mut fax = Fax::open(dict, body, params, served)?;
     let total = (width as usize)
         .checked_mul(height as usize)
-        .ok_or_else(|| Error::Image("fax raster size overflows".to_string()))?;
+        .ok_or_else(|| super::limit("fax raster size overflows"))?;
     let mut gray = Vec::new();
     gray.try_reserve_exact(total)
-        .map_err(|_| Error::Image(format!("Unable to allocate {total} fax bytes")))?;
+        .map_err(|_| super::limit(format!("Unable to allocate {total} fax bytes")))?;
     let mut row = vec![0u8; columns as usize];
     for y in 0..height {
         crate::cancel::poll()?;
@@ -173,7 +178,11 @@ struct Fax {
     /// paints where the engine's bit is clear: the sample a row carries is
     /// then one flip from the decoded bit. Stencil readers only; the image
     /// and mask rows keep the engine's own polarity.
-    reversed: bool,}
+    reversed: bool,
+    /// Whether the row last read was decoded from the stream, not the white
+    /// stand-in a stream that gave out leaves.
+    served: bool,
+}
 
 impl Fax {
     /// Opens the fax rows of the stream `dict` names: the reader its filters
@@ -190,7 +199,7 @@ impl Fax {
         // error, and the caller skips that image with a warning.
         let width = params.columns;
         if width > u16::MAX as u32 {
-            return Err(Error::Image(format!(
+            return Err(super::limit(format!(
                 "CCITT image /Width {width} exceeds the row cursor's limit {}",
                 u16::MAX
             )));
@@ -207,6 +216,7 @@ impl Fax {
             row: Vec::new(),
             failed: false,
             reversed: false,
+            served: false,
         })
     }
 
@@ -221,9 +231,13 @@ impl Fax {
             self.row.resize(self.row_bytes, 0);
         }
         let mut failed_now = false;
+        self.served = false;
         if !self.failed {
+            let decoded_before = self.engine.decoded_rows();
             match self.engine.pull_row(&mut self.feed, Some(self.height), &mut self.row) {
-                Ok(_) => {},
+                Ok(_) => {
+                    self.served = self.engine.decoded_rows() != decoded_before;
+                },
                 Err(e) => {
                     log::warn!(
                         "CCITT row cursor gave up ({}x{}, K={}): {e}",
@@ -375,6 +389,8 @@ struct Stencil {
     /// past what `fill` returned are the caller's padding.
     row: Vec<u8>,
     failed: bool,
+    /// The bytes the last `fill` took from the reader.
+    served: usize,
 }
 
 impl Stencil {
@@ -387,6 +403,7 @@ impl Stencil {
             self.row.clear();
             self.row.resize(self.row_bytes, 0);
         }
+        self.served = 0;
         if self.failed {
             return 0;
         }
@@ -403,6 +420,7 @@ impl Stencil {
                 },
             }
         }
+        self.served = filled;
         filled
     }
 
@@ -620,6 +638,7 @@ impl ImageRows {
         if !is_codec {
             let geometry = row_geometry(Some(doc), dict, Some(color_spaces))?;
             let filtered = dict.clone();
+            let tint = super::separation::tint_table(doc, dict, color_spaces);
             let mut dict = dict.clone();
             // The strips are read through the filters, so the extractor sees
             // plain samples.
@@ -647,6 +666,8 @@ impl ImageRows {
                     pixels: Vec::new(),
                     first: 0,
                     count: 0,
+                    tint,
+                    served: 0,
                     colour_key: colour_key.and_then(|ranges| {
                         let parsed = crate::rendering::page_renderer::parse_color_key_mask(
                             ranges,
@@ -725,6 +746,25 @@ impl ImageRows {
         doc: &crate::document::PdfDocument,
         xobject: &Object,
     ) -> Result<Self> {
+        Self::open_stencil_as(doc, xobject, false)
+    }
+
+    /// [`ImageRows::open_stencil`] for a caller that must know when the
+    /// stencil's own data cannot be decoded: a JBIG2 stencil that fails to
+    /// decode is an error here, where the mask reader above reads it as
+    /// showing the base image whole.
+    pub(crate) fn open_stencil_strict(
+        doc: &crate::document::PdfDocument,
+        xobject: &Object,
+    ) -> Result<Self> {
+        Self::open_stencil_as(doc, xobject, true)
+    }
+
+    fn open_stencil_as(
+        doc: &crate::document::PdfDocument,
+        xobject: &Object,
+        strict: bool,
+    ) -> Result<Self> {
         let Object::Stream { dict, body } = xobject else {
             return Err(Error::Image("mask is not a stream".to_string()));
         };
@@ -764,9 +804,12 @@ impl ImageRows {
             // test: it reads as the base image visible, the same result an
             // absent /Mask gives.
             let packed =
-                crate::extractors::images::decode_jbig2_stencil(xobject, dict, Some(doc), mw, mh)
-                    .unwrap_or_default();
-            let mut packed = packed;
+                crate::extractors::images::decode_jbig2_stencil(xobject, dict, Some(doc), mw, mh);
+            let mut packed = match packed {
+                Ok(packed) => packed,
+                Err(e) if strict => return Err(e),
+                Err(_) => Vec::new(),
+            };
             if packed.len() < row_bytes * mh as usize {
                 packed.resize(row_bytes * mh as usize, white_pad);
             }
@@ -819,6 +862,7 @@ impl ImageRows {
                 reader: Strips::open_reader(dict, body, None)?,
                 row: Vec::new(),
                 failed: false,
+                served: 0,
             })
         };
         Ok(Self { width: mw, height: mh, output: Output::Luma, next: 0, kind })
@@ -848,6 +892,17 @@ impl ImageRows {
             Kind::Fax(fax) => fax.failed,
             Kind::Stencil(stencil) => stencil.failed,
             _ => false,
+        }
+    }
+
+    /// Whether the last row read came from the stream's own data: a whole
+    /// row of it, not the padding a stream that ended or gave out leaves.
+    pub(crate) fn served_from_data(&self) -> bool {
+        match &self.kind {
+            Kind::Strips(s) => s.served >= s.row_bytes,
+            Kind::Stencil(stencil) => stencil.served >= stencil.row_bytes,
+            Kind::Fax(fax) => fax.served,
+            Kind::Raster(_) | Kind::Bits { .. } => true,
         }
     }
 
@@ -1004,12 +1059,17 @@ impl ImageRows {
                 Err(e) => return Err(crate::encryption::stream::from_io(e)),
             }
         }
+        s.served = filled;
         let mut dict = s.dict.clone();
         dict.insert("Height".to_string(), Object::Integer(i64::from(rows)));
         let strip = Object::stream(dict, data);
         let pdf_image =
             extract_image_from_xobject_at(Some(doc), &strip, None, Some(&s.color_spaces), None)?;
         let dynamic = pdf_image.to_dynamic_image()?;
+        let dynamic = match &s.tint {
+            Some(table) => super::separation::tinted(dynamic, table),
+            None => dynamic,
+        };
         if dynamic.width() != width || dynamic.height() != rows {
             return Err(Error::Image(format!(
                 "image strip is {}x{}, expected {}x{}",
@@ -1618,6 +1678,20 @@ impl ImageCursor {
             }
         }
         Ok(())
+    }
+
+    /// Whether the base image's last row came from its own data.
+    pub(crate) fn served_from_data(&self) -> bool {
+        self.base.served_from_data()
+    }
+
+    /// Whether the base image's colours are not all opaque: a Separation
+    /// image of the reserved `/None` colorant, which paints nothing.
+    pub(crate) fn tint_has_alpha(&self) -> bool {
+        match &self.base.kind {
+            Kind::Strips(s) => s.tint.as_deref().is_some_and(super::separation::has_alpha),
+            _ => false,
+        }
     }
 
     /// Whether the image has a mask that is read with it.

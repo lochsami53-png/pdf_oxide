@@ -29,7 +29,14 @@
 //!
 //! An image narrower or shorter than 8 pixels (a glyph fragment) is not
 //! listed, nor is one whose filter the engine does not know: they never
-//! were.
+//! were. Nor is one whose own data cannot be decoded, which for every codec
+//! means that no row of it can be read (a Flate stream that is not one, a
+//! JBIG2 stream with no segment, a JPEG with no frame header): the rest of
+//! the call goes on, and the page's later images take the index it would
+//! have had. An image that yields some rows is kept and its missing rows are
+//! padded. Only a failure of the image's own data skips it: a read error, a
+//! cancel, a size limit, a decryption failure and a failing sink fail the
+//! call.
 
 use std::io::{Read, Write};
 
@@ -129,9 +136,10 @@ pub fn extract_images_streamed<W: Write>(
             let Some(found) = describe(&handle)? else {
                 continue;
             };
-            write_image(doc, &handle, &found, page, index, &mut framer)?;
-            index += 1;
-            delivered += 1;
+            if write_image(doc, &handle, &found, page, index, &mut framer)? {
+                index += 1;
+                delivered += 1;
+            }
         }
         Ok(())
     })?;
@@ -191,7 +199,28 @@ fn write_image<W: Write>(
     page: usize,
     index: usize,
     framer: &mut Framer<'_, W>,
-) -> Result<()> {
+) -> Result<bool> {
+    let (object, _, color_spaces) = handle.stream_parts()?;
+    // An image whose own data cannot be decoded is left out before its
+    // header is written, so no sink is ever created for it. Any other
+    // failure fails the call.
+    let rows = match found.encoding {
+        Encoding::Jpeg | Encoding::Jpx => None,
+        _ => match open_rows(doc, &object, color_spaces, found) {
+            Ok(Some(opened)) => Some(opened),
+            Ok(None) => return Ok(false),
+            Err(e) if undecodable(&e) => return Ok(false),
+            Err(other) => return Err(other),
+        },
+    };
+    if rows.is_none() {
+        match codestream_readable(&object, found.encoding) {
+            Ok(true) => {},
+            Ok(false) => return Ok(false),
+            Err(e) if undecodable(&e) => return Ok(false),
+            Err(other) => return Err(other),
+        }
+    }
     framer
         .header(|frame| {
             frame.put_i32("page", page as i32);
@@ -203,23 +232,73 @@ fn write_image<W: Write>(
             frame.put_str("color", found.color.name());
         })
         .map_err(Error::Io)?;
-    let (object, _, color_spaces) = handle.stream_parts()?;
-    match found.encoding {
-        Encoding::Jpeg | Encoding::Jpx => pass_through(&object, framer)?,
-        _ => write_png(doc, &object, color_spaces, found, framer)?,
+    match rows {
+        None => pass_through(&object, framer)?,
+        Some(opened) => write_png(doc, &object, opened, found, framer)?,
     }
-    framer.end().map_err(Error::Io)
+    framer.end().map_err(Error::Io)?;
+    Ok(true)
 }
 
-/// The stored codec stream, byte for byte: the stream's filters before the
-/// codec are undone, the codec's own are not.
-fn pass_through<W: Write>(object: &Object, framer: &mut Framer<'_, W>) -> Result<()> {
+/// Whether `error` says the image's own data cannot be decoded: a decoder
+/// refusing it, or a filter reading bytes that are not its format. A read
+/// error, a cancel, a size limit and a decryption failure are none of these,
+/// and fail the call.
+fn undecodable(error: &Error) -> bool {
+    match error {
+        Error::Decode(_) | Error::Image(_) => true,
+        // A filter's refusal of bytes that are not its format, or of a
+        // stream that ends before its format allows. A typed error carried
+        // through a reader (a cancel, a decryption failure) is not one.
+        Error::Io(e) => {
+            matches!(
+                e.kind(),
+                std::io::ErrorKind::InvalidData
+                    | std::io::ErrorKind::InvalidInput
+                    | std::io::ErrorKind::UnexpectedEof
+            ) && !e.get_ref().is_some_and(|inner| inner.is::<Error>())
+        },
+        _ => false,
+    }
+}
+
+/// The stored codec stream's reader: the stream's filters before the codec
+/// are undone, the codec's own are not.
+fn stored_reader(object: &Object) -> Result<Box<dyn Read>> {
     let Object::Stream { dict, body } = object else {
         return Err(Error::Image("image XObject is not a stream".to_string()));
     };
     let owned = body.clone();
-    let mut reader =
-        crate::decoders::stream::reader_in(dict, body.origin(), move || owned.owned_reader())?;
+    crate::decoders::stream::reader_in(dict, body.origin(), move || owned.owned_reader())
+}
+
+/// Whether a JPEG or JPEG 2000 stream has the header of one: the file's
+/// signature, and for a JPEG a frame the decoder can read. The codestream is
+/// read as far as its header and no further.
+fn codestream_readable(object: &Object, encoding: Encoding) -> Result<bool> {
+    const JP2_SIGNATURE: [u8; 12] = [0, 0, 0, 12, b'j', b'P', b' ', b' ', 0x0D, 0x0A, 0x87, 0x0A];
+    const J2K_SOC_SIZ: [u8; 4] = [0xFF, 0x4F, 0xFF, 0x51];
+    let reader = stored_reader(object)?;
+    match encoding {
+        Encoding::Jpx => {
+            let mut head = Vec::new();
+            reader.take(12).read_to_end(&mut head).map_err(crate::encryption::stream::from_io)?;
+            Ok(head.starts_with(&JP2_SIGNATURE) || head.starts_with(&J2K_SOC_SIZ))
+        },
+        _ => {
+            let mut decoder = jpeg_decoder::Decoder::new(reader.take(1 << 20));
+            match decoder.read_info() {
+                Ok(()) => Ok(true),
+                Err(jpeg_decoder::Error::Io(e)) => Err(crate::encryption::stream::from_io(e)),
+                Err(_) => Ok(false),
+            }
+        },
+    }
+}
+
+/// The stored codec stream, byte for byte.
+fn pass_through<W: Write>(object: &Object, framer: &mut Framer<'_, W>) -> Result<()> {
+    let mut reader = stored_reader(object)?;
     let mut chunk = vec![0u8; 64 * 1024];
     loop {
         let n = match reader.read(&mut chunk) {
@@ -232,25 +311,36 @@ fn pass_through<W: Write>(object: &Object, framer: &mut Framer<'_, W>) -> Result
     }
 }
 
-/// The image as a PNG file, its rows encoded as they are read.
-fn write_png<W: Write>(
+/// How a row is read and what it becomes: bilevel images (a stencil
+/// included) are read as luma and written at one bit a pixel.
+enum Source {
+    Luma(ImageRows),
+    Cursor(ImageCursor),
+}
+
+/// An image's rows, opened, with the first already read.
+struct Opened {
+    source: Source,
+    /// The first row, as `source` reads it: one luma byte a pixel for a
+    /// stencil, four RGBA bytes a pixel otherwise.
+    first: Vec<u8>,
+}
+
+/// Opens the rows of the image `object` and reads the first, so that an
+/// image whose data yields no row is known before anything of it is written:
+/// `None`. An image that yields some rows is kept whole, its missing rows
+/// padded.
+fn open_rows(
     doc: &PdfDocument,
     object: &Object,
     color_spaces: &std::collections::HashMap<String, Object>,
     found: &Found,
-    framer: &mut Framer<'_, W>,
-) -> Result<()> {
+) -> Result<Option<Opened>> {
     let Object::Stream { dict, .. } = object else {
         return Err(Error::Image("image XObject is not a stream".to_string()));
     };
-    // How a row is read and what it becomes: bilevel images (a stencil
-    // included) are read as luma and written at one bit a pixel.
-    enum Source {
-        Luma(ImageRows),
-        Cursor(ImageCursor),
-    }
     let mut source = if found.stencil {
-        Source::Luma(ImageRows::open_stencil(doc, object)?)
+        Source::Luma(ImageRows::open_stencil_strict(doc, object)?)
     } else {
         Source::Cursor(ImageCursor::open(
             doc,
@@ -261,13 +351,43 @@ fn write_png<W: Write>(
             None,
         )?)
     };
+    let (width, _) = match &source {
+        Source::Luma(rows) => rows.size(),
+        Source::Cursor(cursor) => cursor.size(),
+    };
+    let mut first = vec![0u8; width as usize * if matches!(source, Source::Luma(_)) { 1 } else { 4 }];
+    let served = match &mut source {
+        Source::Luma(rows) => {
+            rows.read(doc, &mut first)?;
+            rows.served_from_data()
+        },
+        Source::Cursor(cursor) => {
+            cursor.read_straight(doc, &mut first)?;
+            cursor.served_from_data()
+        },
+    };
+    Ok(served.then_some(Opened { source, first }))
+}
+
+/// The image as a PNG file, its rows encoded as they are read.
+fn write_png<W: Write>(
+    doc: &PdfDocument,
+    object: &Object,
+    opened: Opened,
+    found: &Found,
+    framer: &mut Framer<'_, W>,
+) -> Result<()> {
+    let Opened { mut source, first } = opened;
+    let Object::Stream { dict, .. } = object else {
+        return Err(Error::Image("image XObject is not a stream".to_string()));
+    };
     let (width, height) = match &source {
         Source::Luma(rows) => rows.size(),
         Source::Cursor(cursor) => cursor.size(),
     };
     // A mask stream is read in step with the image; a colour-key array
     // clears pixels of the rows themselves. Either is the alpha channel.
-    let alpha = matches!(&source, Source::Cursor(c) if c.has_masks())
+    let alpha = matches!(&source, Source::Cursor(c) if c.has_masks() || c.tint_has_alpha())
         || matches!(dict.get("Mask"), Some(Object::Array(_)));
     let (color, depth, samples) = if found.stencil {
         (png::ColorType::Grayscale, png::BitDepth::One, 1)
@@ -300,19 +420,23 @@ fn write_png<W: Write>(
     };
     drain(framer)?;
 
-    let mut read = vec![0u8; width as usize * if matches!(source, Source::Luma(_)) { 1 } else { 4 }];
+    let mut read = first;
     let mut row = Vec::with_capacity(width as usize * samples);
-    for _ in 0..height {
+    for y in 0..height {
         crate::cancel::poll()?;
         row.clear();
         match &mut source {
             Source::Luma(rows) => {
-                rows.read(doc, &mut read)?;
+                if y > 0 {
+                    rows.read(doc, &mut read)?;
+                }
                 // A stencil's paint is the page's ink: black.
                 pack_bits(read.iter().map(|&g| g < 128), &mut row);
             },
             Source::Cursor(cursor) => {
-                cursor.read_straight(doc, &mut read)?;
+                if y > 0 {
+                    cursor.read_straight(doc, &mut read)?;
+                }
                 match (color, depth) {
                     (_, png::BitDepth::One) => {
                         pack_bits(read.chunks_exact(4).map(|px| px[0] >= 128), &mut row)
@@ -350,5 +474,32 @@ fn pack_bits(bits: impl Iterator<Item = bool>, out: &mut Vec<u8>) {
     }
     if filled > 0 {
         out.push(byte << (8 - filled));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::ErrorKind;
+
+    /// Only a failure of the image's own data leaves the image out: a decoder
+    /// refusing it, or a filter reading bytes that are not its format. A
+    /// cancel, a size limit, a read error and a decryption failure are not
+    /// that.
+    #[test]
+    fn only_a_failure_of_the_images_own_data_is_undecodable() {
+        let io = |kind| Error::Io(std::io::Error::new(kind, "x"));
+        assert!(undecodable(&Error::Decode("bad".into())));
+        assert!(undecodable(&Error::Image("JBIG2 decode error".into())));
+        assert!(undecodable(&io(ErrorKind::InvalidData)));
+        assert!(undecodable(&io(ErrorKind::InvalidInput)));
+        assert!(!undecodable(&io(ErrorKind::Other)), "a cancel arrives as an Other I/O error");
+        assert!(undecodable(&io(ErrorKind::UnexpectedEof)), "a stream that ends before its format");
+        assert!(!undecodable(&io(ErrorKind::PermissionDenied)), "a read error");
+        assert!(!undecodable(&io(ErrorKind::BrokenPipe)), "a sink error");
+        assert!(!undecodable(&super::super::images::limit("too large")), "a size limit");
+        assert!(!undecodable(&Error::InvalidPdf("AES: bad padding".into())), "a decryption failure");
+        let typed = std::io::Error::new(ErrorKind::InvalidData, Error::InvalidPdf("AES: bad padding".into()));
+        assert!(!undecodable(&Error::Io(typed)), "a typed error carried through a reader");
     }
 }

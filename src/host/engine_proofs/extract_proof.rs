@@ -9,7 +9,7 @@ use super::band_proof::{bilevel, detailed_rgb, group4, jbig2, packed_bits};
 use super::support::{pdf_from_objects, stream_object};
 use crate::cancel::CancelCheck;
 use crate::document::PdfDocument;
-use crate::host::binary_codec::Request;
+use crate::host::binary_codec::{kind_of, ErrorKind, Request};
 use crate::host::chunked::DATA_FRAME_BYTES;
 use crate::host::extract_stream::extract_images_streamed;
 use crate::object::Object;
@@ -368,4 +368,248 @@ fn the_source_streams_are_the_ones_the_page_names() {
         panic!("a stream");
     };
     assert_eq!(body.read_whole_raw().expect("reads"), cases[11].data);
+}
+
+/// An image whose data cannot be decoded is left out and the call goes on:
+/// the images before and after it arrive, and the one after takes the index
+/// the broken one would have had. A Dart battery sees the same list, but not
+/// that no header was written for the image it never got a sink for.
+#[test]
+fn an_undecodable_image_is_left_out_and_the_others_arrive() {
+    let mut cases = cases();
+    let jbig2_at = cases.iter().position(|c| c.name == "jbig2").expect("a jbig2 case");
+    cases[jbig2_at].data = vec![0u8];
+    cases[jbig2_at].name = "broken jbig2";
+    let doc = PdfDocument::from_bytes(pdf(&cases)).expect("fixture parses");
+    let items = extracted(&doc);
+    assert_eq!(items.len(), cases.len() - 1, "every image but the broken one");
+    for (i, item) in items.iter().enumerate() {
+        assert_eq!(item.index, i as i32, "indices run on without a gap");
+    }
+    let kept: Vec<_> = cases.iter().filter(|c| c.name != "broken jbig2").collect();
+    for (item, case) in items.iter().zip(kept) {
+        assert_eq!((item.width, item.height), (case.width as i32, case.height as i32), "{}", case.name);
+    }
+}
+
+/// An image whose data yields no row at all is left out whatever its codec,
+/// a stencil included, and its neighbours arrive with their indices
+/// unbroken; no blank image stands in for it. A Dart battery sees the list,
+/// not the header it must never have been given.
+#[test]
+fn an_image_that_yields_no_row_is_left_out_for_every_codec() {
+    let bad = |name, dict: &str, data: Vec<u8>, w: u32, h: u32| Case {
+        name,
+        dict: dict.to_string(),
+        data,
+        width: w,
+        height: h,
+        encoding: "raw",
+        color: "bilevel",
+        bits: 1,
+        smask: None,
+    };
+    let mut cases = cases();
+    let good = cases.len();
+    cases.extend([
+        bad("flate", "/Width 16 /Height 16 /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /FlateDecode", vec![0x78], 16, 16),
+        bad("jbig2 stencil", "/Width 32 /Height 32 /ImageMask true /BitsPerComponent 1 /Filter /JBIG2Decode", vec![0], 32, 32),
+        bad("ccitt", "/Width 64 /Height 48 /ColorSpace /DeviceGray /BitsPerComponent 1 /Filter /CCITTFaxDecode /DecodeParms << /K -1 /Columns 64 /Rows 48 >>", vec![0], 64, 48),
+        bad("short raw", "/Width 16 /Height 16 /ColorSpace /DeviceGray /BitsPerComponent 8", vec![7; 5], 16, 16),
+        bad("dct", "/Width 24 /Height 24 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode", vec![0xFF, 0xD8, 0xFF], 24, 24),
+        bad("jpx", "/Width 24 /Height 24 /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /JPXDecode", vec![1, 2, 3], 24, 24),
+    ]);
+    // A good image after the broken ones takes the next index.
+    let mut last = cases.remove(0);
+    last.name = "last";
+    cases.push(last);
+    let doc = PdfDocument::from_bytes(pdf(&cases)).expect("fixture parses");
+    let items = extracted(&doc);
+    assert_eq!(items.len(), good, "the good images only: {} came", items.len());
+    for (i, item) in items.iter().enumerate() {
+        assert_eq!(item.index, i as i32, "indices run on without a gap");
+    }
+}
+
+/// What does not say the image's own data is bad fails the call: a cancel
+/// stops it where it stands, and a raster too large to allocate is a limit,
+/// not a reason to leave the image out. The classifier's unit proof is in
+/// `extract_stream`; here the whole call is run.
+#[test]
+fn a_cancel_and_a_size_limit_still_fail_the_call() {
+    let doc = PdfDocument::from_bytes(pdf(&cases())).expect("fixture parses");
+    let check = CancelCheck::tripping_at(3);
+    let job = crate::cancel::enter(&check);
+    let mut out = Vec::new();
+    let cancelled = extract_images_streamed(&doc, &[0], &mut out, &check);
+    assert!(matches!(&cancelled, Err(crate::error::Error::Io(e)) if e.to_string().contains("cancel")), "{cancelled:?}");
+    drop(job);
+
+    // A JBIG2 image whose dictionary names a raster no allocation can hold.
+    let picture = bilevel(64, 48);
+    let huge = Case {
+        name: "huge",
+        dict: format!(
+            "/Width {} /Height {} /ColorSpace /DeviceGray /BitsPerComponent 1 /Filter /JBIG2Decode",
+            u32::MAX,
+            u32::MAX
+        ),
+        data: jbig2(&picture),
+        width: u32::MAX,
+        height: u32::MAX,
+        encoding: "jbig2",
+        color: "bilevel",
+        bits: 1,
+        smask: None,
+    };
+    let doc = PdfDocument::from_bytes(pdf(std::slice::from_ref(&huge))).expect("fixture parses");
+    let mut out = Vec::new();
+    let limited = extract_images_streamed(&doc, &[0], &mut out, &CancelCheck::none());
+    let Err(limit) = &limited else { panic!("the call must fail: {limited:?}") };
+    assert!(matches!(limit, crate::error::Error::ResourceLimit(_)), "{limit:?}");
+    // The caller is told what an `Image` error told it before the limit had
+    // a variant of its own: an engine failure, never an I/O failure.
+    assert_eq!(kind_of(limit) as u8, kind_of(&crate::error::Error::Image(String::new())) as u8);
+    assert_eq!(kind_of(limit) as u8, ErrorKind::Engine as u8);
+}
+
+/// The one-image page the colour space proofs draw: the image is object 5,
+/// `function` object 6 when given.
+fn one_image_pdf(dict: &str, data: &[u8], function: Option<Vec<u8>>) -> Vec<u8> {
+    let mut objects = vec![
+        b"1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n".to_vec(),
+        b"2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n".to_vec(),
+        b"3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R \
+          /Resources << /XObject << /Im 5 0 R >> >> >>\nendobj\n"
+            .to_vec(),
+        stream_object(4, "", b"q 10 0 0 10 10 10 cm /Im Do Q\n"),
+        stream_object(5, &format!("/Type /XObject /Subtype /Image {dict}"), data),
+    ];
+    objects.extend(function);
+    pdf_from_objects(&objects)
+}
+
+/// Which images a call covers: an image a Form XObject draws is extracted,
+/// and so is an inline `BI … EI` image of the page's own content. The
+/// `extractImages` doc says so; no Dart battery draws both.
+#[test]
+fn the_images_of_a_form_and_the_inline_images_of_a_page_are_extracted() {
+    let ramp: Vec<u8> = (0..64u8).collect();
+    let mut inline = b"q 20 0 0 20 10 10 cm BI /W 8 /H 8 /CS /G /BPC 8 ID ".to_vec();
+    inline.extend_from_slice(&ramp);
+    inline.extend_from_slice(b"\nEI Q\nq 1 0 0 1 50 50 cm /Fm Do Q\n");
+    let objects = vec![
+        b"1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n".to_vec(),
+        b"2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n".to_vec(),
+        b"3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R \
+          /Resources << /XObject << /Fm 6 0 R >> >> >>\nendobj\n"
+            .to_vec(),
+        stream_object(4, "", &inline),
+        stream_object(
+            5,
+            "/Type /XObject /Subtype /Image /Width 8 /Height 8 /ColorSpace /DeviceGray /BitsPerComponent 8",
+            &ramp,
+        ),
+        stream_object(
+            6,
+            "/Type /XObject /Subtype /Form /BBox [0 0 100 100] /Resources << /XObject << /Im 5 0 R >> >>",
+            b"q 20 0 0 20 0 0 cm /Im Do Q\n",
+        ),
+    ];
+    let doc = PdfDocument::from_bytes(pdf_from_objects(&objects)).expect("fixture parses");
+    let items = extracted(&doc);
+    assert_eq!(items.len(), 2, "the inline image and the form's image");
+}
+
+/// The RGBA pixels of the only image `doc` draws.
+fn only_image(pdf: Vec<u8>) -> (Item, Vec<u8>) {
+    let doc = PdfDocument::from_bytes(pdf).expect("fixture parses");
+    let mut items = extracted(&doc);
+    assert_eq!(items.len(), 1);
+    let item = items.remove(0);
+    let (_, _, color, pixels) = decode(&item.bytes);
+    let rgba = rgba_of(color, &pixels);
+    (item, rgba)
+}
+
+/// A Separation image of the `/All` colorant goes through its tint transform
+/// as any other; the `/None` colorant paints nothing, so every pixel is
+/// clear.
+#[test]
+fn the_all_and_none_colorants_of_a_separation_image() {
+    let samples: Vec<u8> = (0..16 * 8).map(|i| (i * 2) as u8).collect();
+    let space = |name: &str| {
+        format!(
+            "/Width 16 /Height 8 /BitsPerComponent 8 /ColorSpace [/Separation /{name} /DeviceGray \
+             << /FunctionType 2 /Domain [0 1] /C0 [1] /C1 [0] /N 1 >>]"
+        )
+    };
+    let (_, all) = only_image(one_image_pdf(&space("All"), &samples, None));
+    for (px, sample) in all.chunks_exact(4).zip(&samples) {
+        assert!((i32::from(px[0]) - (255 - i32::from(*sample))).abs() <= 1, "/All: sample {sample} gave {}", px[0]);
+        assert_eq!(px[3], 255);
+    }
+    let (_, none) = only_image(one_image_pdf(&space("None"), &samples, None));
+    assert!(none.chunks_exact(4).all(|px| px[3] == 0), "/None paints nothing");
+}
+
+/// An Indexed image over a Separation base, and over a two-ink DeviceN base,
+/// is written in the colours the tint transform gives each palette entry,
+/// not the tint bytes read as RGB.
+#[test]
+fn an_indexed_image_over_a_separation_or_devicen_base_is_tinted() {
+    let indices: Vec<u8> = (0..16 * 8).map(|i| (i % 4) as u8).collect();
+    let separation = "/Width 16 /Height 8 /BitsPerComponent 8 /ColorSpace [/Indexed [/Separation /Spot \
+                      /DeviceGray << /FunctionType 2 /Domain [0 1] /C0 [1] /C1 [0] /N 1 >>] 3 \
+                      <00 55 AA FF>]";
+    let (item, rgba) = only_image(one_image_pdf(separation, &indices, None));
+    assert_eq!(item.color, "other");
+    for (px, index) in rgba.chunks_exact(4).zip(&indices) {
+        let want = 255 - i32::from([0x00u8, 0x55, 0xAA, 0xFF][usize::from(*index)]);
+        assert!((i32::from(px[0]) - want).abs() <= 1, "separation: index {index} gave {}, want {want}", px[0]);
+    }
+    // Two inks a palette entry; the function averages them and inverts.
+    let devicen = "/Width 16 /Height 8 /BitsPerComponent 8 /ColorSpace [/Indexed [/DeviceN [/A /B] \
+                   /DeviceGray 6 0 R] 3 <00 00  FF 00  FF FF  00 FF>]";
+    let function = stream_object(6, "/FunctionType 4 /Domain [0 1 0 1] /Range [0 1]", b"{ add 2 div 1 exch sub }");
+    let (_, rgba) = only_image(one_image_pdf(devicen, &indices, Some(function)));
+    for (px, index) in rgba.chunks_exact(4).zip(&indices) {
+        let want = [255, 128, 0, 128][usize::from(*index)];
+        assert!((i32::from(px[0]) - want).abs() <= 2, "devicen: index {index} gave {}, want {want}", px[0]);
+    }
+}
+
+/// A Separation image is written in the colour its tint transform gives each
+/// sample, not as the samples themselves: with `/C0 [1] /C1 [0]` on a gray
+/// alternate, sample 0 is no ink and so white. A Dart battery sees only the
+/// PNG; the sample bytes the decoder read are not on any wire.
+#[test]
+fn a_separation_image_is_written_through_its_tint_transform() {
+    let samples: Vec<u8> = (0..16 * 8).map(|i| (i * 2) as u8).collect();
+    let case = Case {
+        name: "separation",
+        dict: "/Width 16 /Height 8 /ColorSpace [/Separation /Spot /DeviceGray \
+               << /FunctionType 2 /Domain [0 1] /C0 [1] /C1 [0] /N 1 >>] /BitsPerComponent 8"
+            .to_string(),
+        data: samples.clone(),
+        width: 16,
+        height: 8,
+        encoding: "raw",
+        color: "other",
+        bits: 8,
+        smask: None,
+    };
+    let doc = PdfDocument::from_bytes(pdf(std::slice::from_ref(&case))).expect("fixture parses");
+    let items = extracted(&doc);
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].color, "other");
+    let (w, h, color, pixels) = decode(&items[0].bytes);
+    assert_eq!((w, h), (16, 8));
+    let rgba = rgba_of(color, &pixels);
+    for (i, (px, sample)) in rgba.chunks_exact(4).zip(&samples).enumerate() {
+        let want = 255 - i32::from(*sample);
+        for channel in &px[..3] {
+            assert!((i32::from(*channel) - want).abs() <= 1, "pixel {i}: sample {sample} gave {channel}, want {want}");
+        }
+    }
 }

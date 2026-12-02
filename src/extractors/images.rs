@@ -1709,7 +1709,7 @@ pub(crate) fn row_geometry(
         .checked_mul(ncomp)
         .and_then(|samples| samples.checked_mul(bits))
         .map(|bits| bits.div_ceil(8))
-        .ok_or_else(|| Error::Image("Image row size overflows".to_string()))?;
+        .ok_or_else(|| crate::host::images::limit("Image row size overflows"))?;
     Ok(RowGeometry { width, height, row_bytes, components: color_space.components() })
 }
 // ── end pdf_manipulator patch ──
@@ -1824,7 +1824,9 @@ fn resolve_indexed_palette(
     };
     let base_cs = parse_color_space(&base_obj)?;
     let base_fmt = color_space_to_pixel_format(&base_cs);
-    let n = base_fmt.bytes_per_pixel();
+    // ── pdf_manipulator patch: a DeviceN base's palette entries are as many bytes as it has inks ──
+    let n = devicen_ink_count(&base_obj).unwrap_or_else(|| base_fmt.bytes_per_pixel());
+    // ── end pdf_manipulator patch ──
 
     // When the base is `/ICCBased`, capture the profile bytes so the
     // extractor can later hand them to a CMM. Parse failures reduce to
@@ -1899,6 +1901,23 @@ fn resolve_indexed_palette(
             base_profile: None,
         }));
     }
+
+    // ── pdf_manipulator patch: a Separation or DeviceN palette goes through its tint transform ──
+    // The expander takes palette bytes already in its output colour space,
+    // so a palette of tints is made RGB here, as a Lab palette is above.
+    #[cfg(feature = "rendering")]
+    if matches!(base_cs, ColorSpace::Separation | ColorSpace::DeviceN) {
+        if let Some(rgb_palette) = doc.and_then(|d| {
+            crate::host::images::separation::palette_to_rgb(d, &base_obj, &palette_bytes, n)
+        }) {
+            return Ok(Some(IndexedResolution {
+                base_fmt: PixelFormat::RGB,
+                palette: rgb_palette,
+                base_profile: None,
+            }));
+        }
+    }
+    // ── end pdf_manipulator patch ──
 
     Ok(Some(IndexedResolution {
         base_fmt,
@@ -1976,12 +1995,15 @@ fn expand_indexed_to_rgb_with_transform(
         )));
     }
 
+    // ── pdf_manipulator patch: a size limit is a limit, not a fault in the image's data ──
     // Checked arithmetic for `bytes_per_row = ceil(w * bpc / 8)`.
     let bytes_per_row = w
         .checked_mul(bpc as usize)
         .map(|v| v.div_ceil(8))
         .ok_or_else(|| {
-            Error::Image(format!("Indexed image row width overflow: {w} × {bpc} bpc exceeds usize"))
+            crate::host::images::limit(format!(
+                "Indexed image row width overflow: {w} × {bpc} bpc exceeds usize"
+            ))
         })?;
 
     // Checked arithmetic for `w * h * 3` (output always written as RGB).
@@ -1989,11 +2011,13 @@ fn expand_indexed_to_rgb_with_transform(
         .checked_mul(h)
         .and_then(|v| v.checked_mul(3))
         .ok_or_else(|| {
-            Error::Image(format!("Indexed image output size overflow: {w} × {h} × 3 exceeds usize"))
+            crate::host::images::limit(format!(
+                "Indexed image output size overflow: {w} × {h} × 3 exceeds usize"
+            ))
         })?;
 
     if output_bytes > MAX_INDEXED_OUTPUT_BYTES {
-        return Err(Error::Image(format!(
+        return Err(crate::host::images::limit(format!(
             "Indexed image decode would produce {output_bytes} bytes, \
              exceeds guard limit of {MAX_INDEXED_OUTPUT_BYTES} bytes \
              (width={w}, height={h})"
@@ -2006,10 +2030,11 @@ fn expand_indexed_to_rgb_with_transform(
     // and force a ~300 MiB allocation filled with default palette entry
     // 0. Reject that shape up front.
     let required_bytes = bytes_per_row.checked_mul(h).ok_or_else(|| {
-        Error::Image(format!(
+        crate::host::images::limit(format!(
             "Indexed image required-input size overflow: {bytes_per_row} × {h} exceeds usize"
         ))
     })?;
+    // ── end pdf_manipulator patch ──
     if raw.len() < required_bytes {
         return Err(Error::Image(format!(
             "Indexed image index stream truncated: {} bytes available, \
@@ -2662,11 +2687,11 @@ pub(crate) fn decode_jbig2_bits(
     let row_bytes = (width as usize).div_ceil(8);
     let total = row_bytes
         .checked_mul(height as usize)
-        .ok_or_else(|| Error::Image("JBIG2 raster size overflows".to_string()))?;
+        .ok_or_else(|| crate::host::images::limit("JBIG2 raster size overflows"))?;
     let mut packed = Vec::new();
     packed
         .try_reserve_exact(total)
-        .map_err(|_| Error::Image(format!("Unable to allocate {total} JBIG2 bytes")))?;
+        .map_err(|_| crate::host::images::limit(format!("Unable to allocate {total} JBIG2 bytes")))?;
     packed.resize(total, 0xFF);
 
     struct BitCollector<'a> {
@@ -2749,10 +2774,10 @@ fn bilevel_to_gray(packed: &[u8], width: u32, height: u32) -> Result<Vec<u8>> {
     let (w, row_bytes) = (width as usize, (width as usize).div_ceil(8));
     let total = w
         .checked_mul(height as usize)
-        .ok_or_else(|| Error::Image("JBIG2 raster size overflows".to_string()))?;
+        .ok_or_else(|| crate::host::images::limit("JBIG2 raster size overflows"))?;
     let mut gray = Vec::new();
     gray.try_reserve_exact(total)
-        .map_err(|_| Error::Image(format!("Unable to allocate {total} JBIG2 bytes")))?;
+        .map_err(|_| crate::host::images::limit(format!("Unable to allocate {total} JBIG2 bytes")))?;
     for row in packed.chunks_exact(row_bytes).take(height as usize) {
         gray.extend((0..w).map(|x| if (row[x / 8] >> (7 - x % 8)) & 1 == 0 { 0 } else { 255 }));
     }

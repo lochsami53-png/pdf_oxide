@@ -15,6 +15,13 @@
 
 pub mod inventory;
 
+/// The error for a size the engine will not compute or allocate. It is a
+/// limit, never a fault in an image's own data, so `extractImages` fails the
+/// call on it where it leaves an image it cannot decode out.
+pub(crate) fn limit(message: impl Into<String>) -> crate::error::Error {
+    crate::error::Error::ResourceLimit(message.into())
+}
+
 #[cfg(feature = "rendering")]
 pub mod classify;
 #[cfg(feature = "rendering")]
@@ -27,6 +34,8 @@ pub mod policy;
 pub mod report;
 #[cfg(feature = "rendering")]
 pub mod resample;
+#[cfg(feature = "rendering")]
+pub mod separation;
 #[cfg(feature = "rendering")]
 pub mod stream;
 #[cfg(feature = "rendering")]

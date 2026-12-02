@@ -95,6 +95,12 @@ pub enum Error {
     #[error("Image error: {0}")]
     Image(String),
 
+    // ── pdf_manipulator patch: a size limit, which no fault in an image's data caused ──
+    /// A size the engine refuses to compute or allocate for an image.
+    #[error("Image error: {0}")]
+    ResourceLimit(String),
+    // ── end pdf_manipulator patch ──
+
     /// ML model error
     #[cfg(feature = "ml")]
     #[error("ML error: {0}")]

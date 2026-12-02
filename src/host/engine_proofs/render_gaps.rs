@@ -150,3 +150,52 @@ fn a_stencil_mask_that_cannot_be_decoded_masks_nothing() {
         assert_eq!(masked, unmasked, "{what} must leave the picture as it is");
     }
 }
+
+/// A render skips an image too large to allocate and draws the rest of the
+/// page, whatever error variant the limit is: the renderer logs and goes on,
+/// so the caller is told nothing of it, as before the limit had a variant of
+/// its own. No Dart battery builds a raster no allocation can hold.
+#[test]
+fn a_render_skips_an_image_too_large_to_allocate() {
+    let picture = super::band_proof::bilevel(64, 48);
+    let mut fixture = Fixture::new("huge", "q 100 0 0 100 20 20 cm /Im Do Q\n");
+    fixture.resources = "/XObject << /Im 5 0 R >>".to_string();
+    fixture.extra = vec![stream_object(
+        5,
+        &format!(
+            "/Type /XObject /Subtype /Image /Width {} /Height {} /ColorSpace /DeviceGray \
+             /BitsPerComponent 1 /Filter /JBIG2Decode",
+            u32::MAX,
+            u32::MAX
+        ),
+        &super::band_proof::jbig2(&picture),
+    )];
+    let doc = PdfDocument::from_bytes(fixture.pdf()).expect("fixture parses");
+    let rendered = render_page(&doc, 0, &RenderOptions::with_dpi(72));
+    assert!(rendered.is_ok(), "the page renders without the image: {:?}", rendered.err());
+}
+
+/// A Separation image is drawn in the colour its tint transform gives each
+/// sample: with `/C0 [1] /C1 [0]` on a gray alternate, a ramp that runs from 0
+/// on the left to 255 on the right is white on the left and black on the
+/// right. The render shares its row reader with `extractImages`, and no Dart
+/// battery knows the ramp that went into the page.
+#[test]
+fn a_render_draws_a_separation_image_through_its_tint_transform() {
+    let width = 64u32;
+    let ramp: Vec<u8> = (0..width * 8).map(|i| (i % width * 255 / (width - 1)) as u8).collect();
+    let mut fixture = Fixture::new("sep", "q 128 0 0 128 20 20 cm /Im Do Q\n");
+    fixture.resources = "/XObject << /Im 5 0 R >>".to_string();
+    fixture.extra = vec![stream_object(
+        5,
+        "/Type /XObject /Subtype /Image /Width 64 /Height 8 /ColorSpace [/Separation /Spot \
+         /DeviceGray << /FunctionType 2 /Domain [0 1] /C0 [1] /C1 [0] /N 1 >>] /BitsPerComponent 8",
+        &ramp,
+    )];
+    let pixels = page_pixels(fixture.pdf());
+    // The image spans x 20..148 and, from the page's top, y 52..180.
+    let red = |x: u32| pixels.get_pixel(x, 116)[0];
+    assert!(red(24) > 230, "the low samples are white, got {}", red(24));
+    assert!(red(144) < 25, "the high samples are black, got {}", red(144));
+    assert!((i32::from(red(84)) - 128).abs() < 24, "the middle is gray, got {}", red(84));
+}
