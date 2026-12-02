@@ -96,17 +96,20 @@ fn test_estimate_size_counts_a_page_dictionary_heap() {
 }
 
 /// The cache's charge for a dictionary is what the allocator holds for it, at
-/// every size: a hash table never has fewer than four slots, so a one-entry
-/// dictionary that was charged one slot let the cache keep more pages than its
-/// budget allows.
+/// every size, and never less on any target: a hash table never has fewer than
+/// four slots, so a one-entry dictionary that was charged one slot let the
+/// cache keep more pages than its budget allows.
 #[test]
 fn test_estimate_size_of_a_dictionary_is_what_the_allocator_holds() {
     use crate::host::heap;
     use std::collections::HashMap;
     use std::mem::size_of;
-    // A table adds a constant beyond its slots: alignment padding and one
-    // group of control bytes. A missing slot is over 100 bytes.
-    const EDGE: usize = 64;
+    // The charge assumes the widest control group (16 bytes, SSE2) and its
+    // alignment; the narrowest target (8, NEON and the generic group) holds
+    // 8 control bytes and aligns to 8, so the charge is over by at most
+    // 8 + 8. Where the test runs, the difference is the group alone: a table
+    // of four slots or more of a multiple of 8 bytes has no padding.
+    const MOST_OVER: usize = 8 + 8;
     for entries in 1..=40 {
         let before = heap::live();
         let mut dict: HashMap<String, Object> = HashMap::new();
@@ -114,11 +117,9 @@ fn test_estimate_size_of_a_dictionary_is_what_the_allocator_holds() {
             dict.insert(format!("Key{n}"), Object::Integer(n as i64));
         }
         let held = heap::live() - before;
-        let charged = estimated_object_size(&Object::Dictionary(dict.clone()))
-            - size_of::<Object>();
-        drop(dict);
+        let charged = estimated_object_size(&Object::Dictionary(dict)) - size_of::<Object>();
         assert!(
-            charged + EDGE >= held && charged <= held + EDGE,
+            charged >= held && charged <= held + MOST_OVER,
             "{entries} entries: charged {charged} bytes, the allocator holds {held}"
         );
     }

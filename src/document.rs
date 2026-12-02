@@ -360,18 +360,30 @@ impl BoundedObjectCache {
     /// value and one control byte), the keys' own buffers, and what the
     /// values hold.
     fn dict_heap_size(d: &HashMap<String, Object>, depth: u8) -> usize {
-        let slot = std::mem::size_of::<String>() + std::mem::size_of::<Object>();
-        // ── pdf_manipulator patch: the slots are the table's real ones ──
-        // Read from its capacity: a table never has fewer than four, so a
-        // one-entry dictionary holds four.
+        // ── pdf_manipulator patch: the table's real allocation ──
+        // The slots are read from its capacity: a table never has fewer than
+        // four, so a one-entry dictionary holds four. hashbrown allocates the
+        // slots, padded up to the control bytes' alignment, then one control
+        // byte per slot and one trailing group of control bytes. The group is
+        // 16 bytes with SSE2 and 8 with NEON or the generic group; charging
+        // 16 never undercharges on any target, and the alignment is that
+        // width as well. With four slots or more of a multiple of 8 bytes
+        // there is no padding either way.
+        const GROUP: usize = 16;
+        let slot = std::mem::size_of::<(String, Object)>();
         let capacity = d.capacity();
         let slots = match capacity {
             0 => 0,
             1..=7 => capacity + 1,
             _ => (capacity * 8).div_ceil(7).next_power_of_two(),
         };
+        let table = if slots == 0 {
+            0
+        } else {
+            (slots * slot).next_multiple_of(GROUP) + slots + GROUP
+        };
         // ── end pdf_manipulator patch ──
-        slots * (slot + 1)
+        table
             + d.iter()
                 .map(|(k, v)| k.capacity() + Self::heap_size(v, depth - 1))
                 .sum::<usize>()
