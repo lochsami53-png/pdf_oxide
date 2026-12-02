@@ -286,6 +286,9 @@ pub fn kind_of(e: &crate::Error) -> ErrorKind {
         | Error::UnsupportedVersion(_) => ErrorKind::Unsupported,
         Error::EncryptedPdf => ErrorKind::PasswordRequired,
         Error::InvalidOperation(_) => ErrorKind::InvalidArgument,
+        // An image size limit reaches the caller as an engine failure, as the
+        // `Image` error it replaced did: it is no I/O failure of the file.
+        Error::Image(_) | Error::ResourceLimit(_) => ErrorKind::Engine,
         _ => ErrorKind::Engine,
     }
 }

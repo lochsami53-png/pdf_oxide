@@ -19,7 +19,7 @@ pub mod inventory;
 /// limit, never a fault in an image's own data, so `extractImages` fails the
 /// call on it where it leaves an image it cannot decode out.
 pub(crate) fn limit(message: impl Into<String>) -> crate::error::Error {
-    crate::error::Error::Io(std::io::Error::new(std::io::ErrorKind::OutOfMemory, message.into()))
+    crate::error::Error::ResourceLimit(message.into())
 }
 
 #[cfg(feature = "rendering")]

@@ -9,7 +9,7 @@ use super::band_proof::{bilevel, detailed_rgb, group4, jbig2, packed_bits};
 use super::support::{pdf_from_objects, stream_object};
 use crate::cancel::CancelCheck;
 use crate::document::PdfDocument;
-use crate::host::binary_codec::Request;
+use crate::host::binary_codec::{kind_of, ErrorKind, Request};
 use crate::host::chunked::DATA_FRAME_BYTES;
 use crate::host::extract_stream::extract_images_streamed;
 use crate::object::Object;
@@ -465,10 +465,12 @@ fn a_cancel_and_a_size_limit_still_fail_the_call() {
     let doc = PdfDocument::from_bytes(pdf(std::slice::from_ref(&huge))).expect("fixture parses");
     let mut out = Vec::new();
     let limited = extract_images_streamed(&doc, &[0], &mut out, &CancelCheck::none());
-    assert!(
-        matches!(&limited, Err(crate::error::Error::Io(e)) if e.kind() == std::io::ErrorKind::OutOfMemory),
-        "{limited:?}"
-    );
+    let Err(limit) = &limited else { panic!("the call must fail: {limited:?}") };
+    assert!(matches!(limit, crate::error::Error::ResourceLimit(_)), "{limit:?}");
+    // The caller is told what an `Image` error told it before the limit had
+    // a variant of its own: an engine failure, never an I/O failure.
+    assert_eq!(kind_of(limit) as u8, kind_of(&crate::error::Error::Image(String::new())) as u8);
+    assert_eq!(kind_of(limit) as u8, ErrorKind::Engine as u8);
 }
 
 /// The one-image page the colour space proofs draw: the image is object 5,

@@ -151,6 +151,30 @@ fn a_stencil_mask_that_cannot_be_decoded_masks_nothing() {
     }
 }
 
+/// A render skips an image too large to allocate and draws the rest of the
+/// page, whatever error variant the limit is: the renderer logs and goes on,
+/// so the caller is told nothing of it, as before the limit had a variant of
+/// its own. No Dart battery builds a raster no allocation can hold.
+#[test]
+fn a_render_skips_an_image_too_large_to_allocate() {
+    let picture = super::band_proof::bilevel(64, 48);
+    let mut fixture = Fixture::new("huge", "q 100 0 0 100 20 20 cm /Im Do Q\n");
+    fixture.resources = "/XObject << /Im 5 0 R >>".to_string();
+    fixture.extra = vec![stream_object(
+        5,
+        &format!(
+            "/Type /XObject /Subtype /Image /Width {} /Height {} /ColorSpace /DeviceGray \
+             /BitsPerComponent 1 /Filter /JBIG2Decode",
+            u32::MAX,
+            u32::MAX
+        ),
+        &super::band_proof::jbig2(&picture),
+    )];
+    let doc = PdfDocument::from_bytes(fixture.pdf()).expect("fixture parses");
+    let rendered = render_page(&doc, 0, &RenderOptions::with_dpi(72));
+    assert!(rendered.is_ok(), "the page renders without the image: {:?}", rendered.err());
+}
+
 /// A Separation image is drawn in the colour its tint transform gives each
 /// sample: with `/C0 [1] /C1 [0]` on a gray alternate, a ramp that runs from 0
 /// on the left to 255 on the right is white on the left and black on the
