@@ -116,6 +116,28 @@ fn standard_encoding_quotes_and_ligature_read_alike_in_text_and_search() {
     assert_eq!(hits(&mut doc, "\u{FB01}"), 0);
 }
 
+/// A word drawn in pieces that touch (two `Tj`, a `TJ` array with a kerning
+/// adjustment, two text objects that meet) is one word in `extract_text`, so a
+/// search finds it whole, and two words with a space between them stay two.
+#[test]
+fn a_word_drawn_in_pieces_is_found_whole() {
+    let bytes = page_with(
+        "BT /F1 12 Tf 20 250 Td (Hel) Tj (lo) Tj ET\n\
+         BT /F1 12 Tf 20 230 Td [(Wor) -20 (ld)] TJ ET\n\
+         BT /F1 12 Tf 20 210 Td (Ag) Tj ET\n\
+         BT /F1 12 Tf 34.676 210 Td (ain) Tj ET\n\
+         BT /F1 12 Tf 20 190 Td (Two) Tj ( words) Tj ET\n",
+        &[],
+    );
+    let mut doc = open(bytes);
+    assert_eq!(words(&text_of(&mut doc)), ["Hello", "World", "Again", "Two", "words"]);
+    assert_eq!(hits(&mut doc, "Hello"), 1);
+    assert_eq!(hits(&mut doc, "World"), 1);
+    assert_eq!(hits(&mut doc, "Again"), 1);
+    assert_eq!(hits(&mut doc, "Two words"), 1);
+    assert_eq!(hits(&mut doc, "Hel lo"), 0);
+}
+
 /// An empty query names no text, so it finds nothing: a match of no
 /// characters is no hit, however many places it could stand.
 #[test]
