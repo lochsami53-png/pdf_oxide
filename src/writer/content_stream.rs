@@ -428,6 +428,36 @@ impl ContentStreamBuilder {
         self
     }
 
+    // ── pdf_manipulator patch ──
+    /// The resource names of the fonts this stream selects (`Tf`) or shows
+    /// embedded text with, so the page lists exactly those in `/Font`.
+    pub(crate) fn used_font_names(&self) -> std::collections::HashSet<&str> {
+        let mut used = std::collections::HashSet::new();
+        for op in &self.operations {
+            match op {
+                ContentStreamOp::SetFont(name, _) => {
+                    used.insert(name.as_str());
+                },
+                ContentStreamOp::ShowEmbeddedText { font_name, .. } => {
+                    used.insert(font_name.as_str());
+                },
+                ContentStreamOp::Raw(raw) => {
+                    let tokens: Vec<&str> = raw.split_whitespace().collect();
+                    for (at, token) in tokens.iter().enumerate() {
+                        if *token == "Tf" && at >= 2 {
+                            if let Some(name) = tokens[at - 2].strip_prefix('/') {
+                                used.insert(name);
+                            }
+                        }
+                    }
+                },
+                _ => {},
+            }
+        }
+        used
+    }
+    // ── end pdf_manipulator patch ──
+
     /// Set font for text operations.
     pub fn set_font(&mut self, font_name: &str, size: f32) -> &mut Self {
         if self.current_font.as_deref() != Some(font_name) || self.current_font_size != size {

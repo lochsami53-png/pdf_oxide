@@ -1633,8 +1633,16 @@ impl PdfWriter {
 
             // Build Resources dict — Font always, XObject when this
             // page produced any image content during paint.
+            // The page lists only the fonts its content selects; the font
+            // objects stay shared by the document.
+            let used_fonts = page_data.content_builder.used_font_names();
+            let page_fonts: HashMap<String, Object> = font_resources
+                .iter()
+                .filter(|(name, _)| used_fonts.contains(name.as_str()))
+                .map(|(name, font)| (name.clone(), font.clone()))
+                .collect();
             let mut resource_entries: Vec<(&str, Object)> =
-                vec![("Font", Object::Dictionary(font_resources.clone()))];
+                vec![("Font", Object::Dictionary(page_fonts))];
             let pending = &pending_per_page[i];
             let image_ids = &image_ids_per_page[i];
             if !pending.is_empty() {
