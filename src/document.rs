@@ -361,11 +361,16 @@ impl BoundedObjectCache {
     /// values hold.
     fn dict_heap_size(d: &HashMap<String, Object>, depth: u8) -> usize {
         let slot = std::mem::size_of::<String>() + std::mem::size_of::<Object>();
-        let slots = if d.is_empty() {
-            0
-        } else {
-            (d.len() * 8).div_ceil(7).next_power_of_two()
+        // ── pdf_manipulator patch: the slots are the table's real ones ──
+        // Read from its capacity: a table never has fewer than four, so a
+        // one-entry dictionary holds four.
+        let capacity = d.capacity();
+        let slots = match capacity {
+            0 => 0,
+            1..=7 => capacity + 1,
+            _ => (capacity * 8).div_ceil(7).next_power_of_two(),
         };
+        // ── end pdf_manipulator patch ──
         slots * (slot + 1)
             + d.iter()
                 .map(|(k, v)| k.capacity() + Self::heap_size(v, depth - 1))

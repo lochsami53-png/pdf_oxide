@@ -77,22 +77,51 @@ fn test_estimate_size_counts_a_page_dictionary_heap() {
     let page = Object::Dictionary(page);
 
     // Computed independently of the estimator: 4 entries need 8 slots,
-    // 1 entry needs 1 slot; a slot is a String, an Object and a control
-    // byte. Key and name buffers are exactly as long as their text.
+    // 1 entry needs 4 (a table has no fewer); a slot is a String, an Object
+    // and a control byte. Key and name buffers are exactly as long as their text.
     let slot = size_of::<String>() + size_of::<Object>() + 1;
     let expected = size_of::<Object>()
         + 8 * slot
         + ("Type".len() + "Parent".len() + "MediaBox".len() + "Resources".len())
         + "Page".len()
         + 4 * size_of::<Object>()
-        + (slot + "Font".len())
-        + (slot + "F1".len());
+        + (4 * slot + "Font".len())
+        + (4 * slot + "F1".len());
     let got = estimated_object_size(&page);
     let ratio = got as f64 / expected as f64;
     assert!(
         (1.0 / 1.5..=1.5).contains(&ratio),
         "estimate {got} vs independent sum {expected}"
     );
+}
+
+/// The cache's charge for a dictionary is what the allocator holds for it, at
+/// every size: a hash table never has fewer than four slots, so a one-entry
+/// dictionary that was charged one slot let the cache keep more pages than its
+/// budget allows.
+#[test]
+fn test_estimate_size_of_a_dictionary_is_what_the_allocator_holds() {
+    use crate::host::heap;
+    use std::collections::HashMap;
+    use std::mem::size_of;
+    // A table adds a constant beyond its slots: alignment padding and one
+    // group of control bytes. A missing slot is over 100 bytes.
+    const EDGE: usize = 64;
+    for entries in 1..=40 {
+        let before = heap::live();
+        let mut dict: HashMap<String, Object> = HashMap::new();
+        for n in 0..entries {
+            dict.insert(format!("Key{n}"), Object::Integer(n as i64));
+        }
+        let held = heap::live() - before;
+        let charged = estimated_object_size(&Object::Dictionary(dict.clone()))
+            - size_of::<Object>();
+        drop(dict);
+        assert!(
+            charged + EDGE >= held && charged <= held + EDGE,
+            "{entries} entries: charged {charged} bytes, the allocator holds {held}"
+        );
+    }
 }
 
 /// A Pages root (MediaBox, Rotate 90) holding an inner Pages node
