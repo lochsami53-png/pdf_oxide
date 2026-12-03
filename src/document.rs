@@ -7397,6 +7397,10 @@ impl PdfDocument {
                 // ahead of the previous reference's indented continuation
                 // (bibliography interleave) or shattering wrapped hyphenated
                 // lines in dense two-column bodies.
+            // ── pdf_manipulator patch: blocks side by side that the readers above decline read column by column ──
+            } else if let Some(ordered) = crate::host::column_flow::order(&spans) {
+                spans = ordered;
+            // ── end pdf_manipulator patch ──
             } else if !Self::is_multi_column_page(&spans)
                 || (!tables.is_empty()
                     && Self::multicol_signal_is_tabular(&spans, &tables)
@@ -10515,8 +10519,8 @@ impl PdfDocument {
         };
 
         let mut spans = Vec::new();
-        let base_sequence = 1_000_000; // high sequence number so widget spans sort after content spans at same Y
-        // ── pdf_manipulator patch: a widget's text is what its appearance draws ──
+        // ── pdf_manipulator patch: the column reader tells a field value by this number, and a widget's text is what its appearance draws ──
+        let base_sequence = crate::host::column_flow::WIDGET_SEQUENCE_BASE; // high sequence number so widget spans sort after content spans at same Y
         let needs_appearances = self.form_needs_appearances();
         // ── end pdf_manipulator patch ──
 
