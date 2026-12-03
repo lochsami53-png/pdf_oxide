@@ -199,3 +199,86 @@ fn a_render_draws_a_separation_image_through_its_tint_transform() {
     assert!(red(144) < 25, "the high samples are black, got {}", red(144));
     assert!((i32::from(red(84)) - 128).abs() < 24, "the middle is gray, got {}", red(84));
 }
+
+/// The page of one image stored in the colour space `space`, drawn 128 points
+/// wide, with the object `function` after it when given.
+fn space_page(space: &str, filter: &str, size: (u32, u32), data: &[u8], function: Option<Vec<u8>>) -> Vec<u8> {
+    let mut fixture = Fixture::new("space", "q 128 0 0 128 20 20 cm /Im Do Q\n");
+    fixture.resources = "/XObject << /Im 5 0 R >>".to_string();
+    fixture.extra = vec![stream_object(
+        5,
+        &format!(
+            "/Type /XObject /Subtype /Image /Width {} /Height {} /ColorSpace {space} \
+             /BitsPerComponent 8 {filter}",
+            size.0, size.1
+        ),
+        data,
+    )];
+    fixture.extra.extend(function);
+    fixture.pdf()
+}
+
+/// The mean absolute difference per channel between the pixels of `page` and
+/// the colours `want` gives, over the area the image covers.
+fn mean_difference(page: &image::RgbaImage, want: impl Fn(u32, u32) -> [i32; 3]) -> f64 {
+    let (mut total, mut count) = (0i64, 0i64);
+    for y in 52..180u32 {
+        for x in 20..148u32 {
+            let expected = want(x, y);
+            for (c, expected) in expected.iter().enumerate() {
+                total += i64::from((i32::from(page.get_pixel(x, y)[c]) - expected).abs());
+                count += 1;
+            }
+        }
+    }
+    total as f64 / count as f64
+}
+
+/// A DeviceN image with no palette is drawn in the colour its tint transform
+/// gives each pixel's inks: two inks that the function averages and inverts
+/// make a gray that runs from white on the left to black on the right. The
+/// render shares its row reader with `extractImages`, and no Dart battery
+/// knows the samples that went into the page.
+#[test]
+fn a_render_draws_a_devicen_image_through_its_tint_transform() {
+    let width = 64u32;
+    let pairs: Vec<u8> = (0..width * 8)
+        .flat_map(|i| {
+            let ramp = (i % width * 255 / (width - 1)) as u8;
+            [ramp, ramp]
+        })
+        .collect();
+    let function = stream_object(6, "/FunctionType 4 /Domain [0 1 0 1] /Range [0 1]", b"{ add 2 div 1 exch sub }");
+    let pixels = page_pixels(space_page("[/DeviceN [/A /B] /DeviceGray 6 0 R]", "", (width, 8), &pairs, Some(function)));
+    let red = |x: u32| pixels.get_pixel(x, 116)[0];
+    assert!(red(24) > 230, "the low inks are white, got {}", red(24));
+    assert!(red(144) < 25, "the high inks are black, got {}", red(144));
+    assert!((i32::from(red(84)) - 128).abs() < 24, "the middle is gray, got {}", red(84));
+}
+
+/// A gray image of a DCT or a JPEG 2000 stream in a Separation space takes
+/// the colour its tint transform gives each decoded sample: with the tint
+/// `/C0 [1] /C1 [0]` the page shows the inverse of the same stream drawn as
+/// DeviceGray.
+#[test]
+fn a_render_draws_a_dct_and_a_jpx_separation_image_through_its_tint_transform() {
+    let separation = "[/Separation /Spot /DeviceGray << /FunctionType 2 /Domain [0 1] /C0 [1] /C1 [0] /N 1 >>]";
+    let mut jpeg = Vec::new();
+    let gray: Vec<u8> = (0..64u32 * 64).map(|i| (i % 64 * 4 + i / 64 % 3) as u8).collect();
+    jpeg_encoder::Encoder::new(&mut jpeg, 95)
+        .encode(&gray, 64, 64, jpeg_encoder::ColorType::Luma)
+        .expect("encodes");
+    let jp2: &[u8] = include_bytes!("../../../tests/fixtures/jpx/sample_gray.jp2");
+    let decoded = crate::decoders::jpx::decode_jpx_at(jp2, None).expect("decodes");
+    for (what, filter, size, data) in [
+        ("DCT", "/Filter /DCTDecode", (64, 64), jpeg.as_slice()),
+        ("JPX", "/Filter /JPXDecode", (decoded.width, decoded.height), jp2),
+    ] {
+        let plain = page_pixels(space_page("/DeviceGray", filter, size, data, None));
+        let tinted = page_pixels(space_page(separation, filter, size, data, None));
+        let difference = mean_difference(&tinted, |x, y| [255 - i32::from(plain.get_pixel(x, y)[0]); 3]);
+        assert!(difference < 3.0, "{what}: the tint inverts the decoded samples, mean difference {difference}");
+        let untinted = mean_difference(&plain, |x, y| [i32::from(tinted.get_pixel(x, y)[0]); 3]);
+        assert!(untinted > 30.0, "{what}: the plain and the tinted page differ, mean difference {untinted}");
+    }
+}

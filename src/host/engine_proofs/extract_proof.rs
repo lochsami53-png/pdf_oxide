@@ -613,3 +613,40 @@ fn a_separation_image_is_written_through_its_tint_transform() {
         }
     }
 }
+
+/// A DeviceN image with no palette is written in the colour its tint
+/// transform gives each pixel's inks, not as its samples read as CMYK: a
+/// two-ink image (fewer inks than a pixel format holds) averages its inks and
+/// inverts them, and a three-ink image with a PostScript tint transform
+/// inverts each ink into one RGB channel. A Dart battery sees only the PNG;
+/// the sample bytes the decoder read are not on any wire.
+#[test]
+fn a_devicen_image_is_written_through_its_tint_transform() {
+    let pairs: Vec<u8> = (0..16 * 8).flat_map(|i| [(i * 2) as u8, 255 - (i * 3 % 256) as u8]).collect();
+    let two = "/Width 16 /Height 8 /BitsPerComponent 8 /ColorSpace [/DeviceN [/A /B] /DeviceGray 6 0 R]";
+    let function = stream_object(6, "/FunctionType 4 /Domain [0 1 0 1] /Range [0 1]", b"{ add 2 div 1 exch sub }");
+    let (item, rgba) = only_image(one_image_pdf(two, &pairs, Some(function)));
+    assert_eq!(item.color, "other");
+    for (i, (px, ink)) in rgba.chunks_exact(4).zip(pairs.chunks_exact(2)).enumerate() {
+        let want = 255.0 - (f64::from(ink[0]) + f64::from(ink[1])) / 2.0;
+        for channel in &px[..3] {
+            assert!((f64::from(*channel) - want).abs() <= 2.0, "two inks, pixel {i}: {ink:?} gave {channel}, want {want}");
+        }
+    }
+
+    let triples: Vec<u8> =
+        (0..16 * 8).flat_map(|i| [(i * 2) as u8, (i * 5 % 256) as u8, 255 - (i * 3 % 256) as u8]).collect();
+    let three = "/Width 16 /Height 8 /BitsPerComponent 8 /ColorSpace [/DeviceN [/A /B /C] /DeviceRGB 6 0 R]";
+    let invert = stream_object(
+        6,
+        "/FunctionType 4 /Domain [0 1 0 1 0 1] /Range [0 1 0 1 0 1]",
+        b"{ 1 exch sub 3 1 roll 1 exch sub 3 1 roll 1 exch sub 3 1 roll }",
+    );
+    let (_, rgba) = only_image(one_image_pdf(three, &triples, Some(invert)));
+    for (i, (px, ink)) in rgba.chunks_exact(4).zip(triples.chunks_exact(3)).enumerate() {
+        for c in 0..3 {
+            let want = 255 - i32::from(ink[c]);
+            assert!((i32::from(px[c]) - want).abs() <= 2, "three inks, pixel {i} channel {c}: {ink:?} gave {}, want {want}", px[c]);
+        }
+    }
+}
