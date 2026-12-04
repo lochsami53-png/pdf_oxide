@@ -92,6 +92,12 @@ pub fn resample_bilevel(
         .collect())
 }
 
+/// How many times larger than its own size an image must be drawn, in a
+/// direction, to be drawn without smoothing when its `/Interpolate` is not
+/// true. Below it a renderer smooths, as `pdftoppm` does (PDFium does from
+/// about 2.8 times).
+pub(crate) const NEAREST_ENLARGEMENT: f32 = 4.0;
+
 /// The source samples one destination sample is a weighted sum of.
 struct Taps {
     start: u32,
@@ -129,6 +135,42 @@ impl Taps {
         Self { start, weights }
     }
 
+    /// The filter a renderer paints an image with: a reduction averages the
+    /// source area the destination sample covers, every sample by the share
+    /// of it inside that area; an enlargement takes the sample under the
+    /// destination sample's centre when it is at least
+    /// [`NEAREST_ENLARGEMENT`] times larger and `smooth` is false, and
+    /// interpolates between two otherwise. Weights sum to one.
+    fn area(index: u32, src: u32, dst: u32, smooth: bool) -> Self {
+        if src <= dst {
+            if smooth || f64::from(dst) < f64::from(src) * f64::from(NEAREST_ENLARGEMENT) {
+                return Self::triangle(index, src, dst);
+            }
+            let centre = (f64::from(index) + 0.5) * f64::from(src) / f64::from(dst);
+            let nearest = (centre.floor().max(0.0) as u32).min(src - 1);
+            return Self { start: nearest, weights: vec![1.0] };
+        }
+        let scale = f64::from(src) / f64::from(dst);
+        let (low, high) = (f64::from(index) * scale, (f64::from(index) + 1.0) * scale);
+        let start = (low.floor().max(0.0) as u32).min(src - 1);
+        let end = (high.ceil().max(0.0) as u32).min(src).max(start + 1);
+        let mut weights: Vec<f32> = (start..end)
+            .map(|j| {
+                let covered = high.min(f64::from(j) + 1.0) - low.max(f64::from(j));
+                (covered / scale).max(0.0) as f32
+            })
+            .collect();
+        let sum: f32 = weights.iter().sum();
+        if sum > 0.0 {
+            for w in &mut weights {
+                *w /= sum;
+            }
+        } else {
+            weights[0] = 1.0;
+        }
+        Self { start, weights }
+    }
+
     fn end(&self) -> u32 {
         self.start + self.weights.len() as u32
     }
@@ -161,13 +203,38 @@ pub struct RowResampler {
 impl RowResampler {
     /// A resampler from `src_w x src_h` to `dst_w x dst_h`; none is zero.
     pub fn new(src_w: u32, src_h: u32, dst_w: u32, dst_h: u32) -> Self {
+        Self::with_taps(
+            (src_w, src_h),
+            (dst_w, dst_h),
+            (0..dst_w).map(|i| Taps::triangle(i, src_w, dst_w)).collect(),
+            (0..dst_h).map(|i| Taps::triangle(i, src_h, dst_h)).collect(),
+        )
+    }
+
+    /// A resampler that draws as a renderer does (see `Taps::area`): `smooth`
+    /// is the image's `/Interpolate`, which only a large enlargement reads.
+    pub fn area(src_w: u32, src_h: u32, dst_w: u32, dst_h: u32, smooth: bool) -> Self {
+        Self::with_taps(
+            (src_w, src_h),
+            (dst_w, dst_h),
+            (0..dst_w).map(|i| Taps::area(i, src_w, dst_w, smooth)).collect(),
+            (0..dst_h).map(|i| Taps::area(i, src_h, dst_h, smooth)).collect(),
+        )
+    }
+
+    fn with_taps(
+        (src_w, src_h): (u32, u32),
+        (dst_w, dst_h): (u32, u32),
+        columns: Vec<Taps>,
+        rows: Vec<Taps>,
+    ) -> Self {
         Self {
             src_w,
             src_h,
             dst_w,
             dst_h,
-            columns: (0..dst_w).map(|i| Taps::triangle(i, src_w, dst_w)).collect(),
-            rows: (0..dst_h).map(|i| Taps::triangle(i, src_h, dst_h)).collect(),
+            columns,
+            rows,
             ring: std::collections::VecDeque::new(),
             fed: 0,
             spare: Vec::new(),

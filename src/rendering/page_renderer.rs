@@ -5092,7 +5092,8 @@ impl PageRenderer {
     ) -> Result<()> {
         let (src_w, src_h) = cursor.size();
         let image_transform = image_unit_square_transform(transform, src_w, src_h);
-        let mut paint = pixmap_paint_for_image_blit(image_transform, gs.fill_alpha, &gs.blend_mode);
+        let mut paint =
+            pixmap_paint_for_image_blit(image_transform, gs.fill_alpha, &gs.blend_mode, cursor.smooth());
 
         // A pure scale-down is resampled to its device size and then blitted
         // 1:1; a rotated or sheared image, or an enlargement, is left to
@@ -5104,14 +5105,23 @@ impl PageRenderer {
             && (image_transform.sx < 0.9 || image_transform.sy < 0.9);
 
         if use_fast {
-            let dst_w = ((image_transform.sx * src_w as f32).round() as u32).max(1);
-            let dst_h = ((image_transform.sy * src_h as f32).round() as u32).max(1);
+            // The image covers the whole device pixels its edges touch, as
+            // other renderers draw it: a width of 33.3 pixels is 34 wide, not
+            // 33 with a gap of page behind it. A hair of tolerance keeps an
+            // edge that sits on a pixel boundary from claiming the next one.
+            const EDGE: f32 = 1e-3;
+            let left = (image_transform.tx + EDGE).floor();
+            let top_edge = (image_transform.ty + EDGE).floor();
+            let right = (image_transform.tx + image_transform.sx * src_w as f32 - EDGE).ceil();
+            let bottom_edge = (image_transform.ty + image_transform.sy * src_h as f32 - EDGE).ceil();
+            let dst_w = ((right - left) as u32).max(1);
+            let dst_h = ((bottom_edge - top_edge) as u32).max(1);
             cursor.scale_to(dst_w, dst_h);
             // The resampled rows are blitted 1:1, so there is no filter to
             // take taps from rows beside them.
             paint.quality = tiny_skia::FilterQuality::Nearest;
             let (_, oy) = pixmap.origin();
-            let top = oy as f32 - image_transform.ty;
+            let top = oy as f32 - top_edge;
             let bottom = top + pixmap.height() as f32;
             let first = (top.floor() - 1.0).clamp(0.0, dst_h as f32) as u32;
             let end = (bottom.ceil() + 1.0).clamp(0.0, dst_h as f32) as u32;
@@ -5119,7 +5129,7 @@ impl PageRenderer {
                 return Ok(());
             }
             let rows = cursor.scaled_rows(doc, first, end)?;
-            let place = Transform::from_translate(image_transform.tx, image_transform.ty);
+            let place = Transform::from_translate(left, top_edge);
             Self::draw_rows(pixmap, &rows, dst_w, (0, first as i32), (dst_w, dst_h), &paint, place, clip_mask);
         } else if let Some((x0, x1, y0, y1)) = Self::source_rect(pixmap, image_transform, src_w, src_h) {
             let rows = cursor.region(doc, x0, x1, y0, y1)?;
@@ -5250,7 +5260,9 @@ impl PageRenderer {
             x1 - x0,
             (x0 as i32, y0 as i32),
             (width, height),
-            &pixmap_paint_for_image_blit(image_transform, 1.0, "Normal"),
+            // ── pdf_manipulator patch: a large enlargement is smoothed only when the image's /Interpolate is true ──
+            &pixmap_paint_for_image_blit(image_transform, 1.0, "Normal", true),
+            // ── end pdf_manipulator patch ──
             image_transform,
             clip_mask,
         );
@@ -5380,7 +5392,8 @@ impl PageRenderer {
         };
         let (width, height) = cursor.size();
         let image_transform = image_unit_square_transform(transform, width, height);
-        let paint = pixmap_paint_for_image_blit(image_transform, 1.0, &gs.blend_mode);
+        // A stencil is smoothed when it is enlarged, whatever its /Interpolate.
+        let paint = pixmap_paint_for_image_blit(image_transform, 1.0, &gs.blend_mode, true);
 
         // Only the stencil samples the band reaches become pixels.
         match Self::source_rect(pixmap, image_transform, width, height) {
@@ -11466,22 +11479,34 @@ fn image_unit_square_transform(parent: Transform, src_w: u32, src_h: u32) -> Tra
 /// name from `gs.blend_mode`.
 ///
 /// Shared by `render_image` and `render_image_mask`.
+// ── pdf_manipulator patch: a large enlargement is smoothed only when the image's /Interpolate is true ──
+/// `smooth` is the image's `/Interpolate`. Without it an image enlarged four
+/// times or more in both directions takes the sample under each pixel, with
+/// no smoothing (ISO 32000-1 8.9.5.3 requires none); a smaller enlargement
+/// is smoothed as the other renderers do.
 fn pixmap_paint_for_image_blit(
     image_transform: Transform,
     opacity: f32,
     blend_mode_pdf: &str,
+    smooth: bool,
 ) -> PixmapPaint {
     let mut paint = PixmapPaint::default();
     paint.opacity = opacity;
     paint.blend_mode = crate::rendering::pdf_blend_mode_to_skia(blend_mode_pdf);
     let (xs, ys) = image_transform.get_scale();
+    let nearest = crate::host::images::resample::NEAREST_ENLARGEMENT;
     paint.quality = if xs >= 1.0 || ys >= 1.0 {
-        tiny_skia::FilterQuality::Bicubic
+        if !smooth && xs >= nearest && ys >= nearest {
+            tiny_skia::FilterQuality::Nearest
+        } else {
+            tiny_skia::FilterQuality::Bicubic
+        }
     } else {
         tiny_skia::FilterQuality::Bilinear
     };
     paint
 }
+// ── end pdf_manipulator patch ──
 
 /// Convert DeviceCMYK (0.0-1.0) to DeviceRGB (0.0-1.0) using the PROCESS-INK
 /// conversion (`crate::color::cmyk_to_rgb`, tetralinear over the 16 measured ink

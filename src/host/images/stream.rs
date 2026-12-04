@@ -1244,7 +1244,7 @@ impl StencilCursor {
         let reduce = (width > footprint.0 || height > footprint.1).then(|| {
             let (dst_w, dst_h) = (width.min(footprint.0), height.min(footprint.1));
             StencilReduce {
-                resampler: RowResampler::new(width, height, dst_w, dst_h),
+                resampler: RowResampler::area(width, height, dst_w, dst_h, true),
                 next_dst: 0,
                 bits: vec![0; (width as usize).div_ceil(8)],
                 cov: vec![0; width as usize * 4],
@@ -1595,8 +1595,20 @@ impl MaskRows {
     }
 }
 
+/// Whether the image asks to be smoothed when it is enlarged: its
+/// `/Interpolate` is true (absent means false).
+fn interpolates(doc: &crate::document::PdfDocument, xobject: &Object) -> bool {
+    xobject
+        .as_dict()
+        .and_then(|dict| dict.get("Interpolate"))
+        .and_then(|value| doc.resolve_object(value).ok())
+        .and_then(|value| value.as_bool())
+        .unwrap_or(false)
+}
+
 /// An image open across the bands of a page.
 pub(crate) struct ImageCursor {
+    smooth: bool,
     base: ImageRows,
     masks: Vec<MaskRows>,
     resampler: Option<RowResampler>,
@@ -1650,6 +1662,7 @@ impl ImageCursor {
             }
         }
         Ok(Self {
+            smooth: interpolates(doc, xobject),
             base,
             masks,
             resampler: None,
@@ -1679,11 +1692,16 @@ impl ImageCursor {
         16 * 1024 + self.base.retained_bytes() + masks + tail + resampler
     }
 
+    /// Whether the image's `/Interpolate` is true.
+    pub(crate) fn smooth(&self) -> bool {
+        self.smooth
+    }
+
     /// Resamples to `dst_w x dst_h`; fixed for the cursor's life.
     pub(crate) fn scale_to(&mut self, dst_w: u32, dst_h: u32) {
         if self.resampler.is_none() {
             let (w, h) = self.base.size();
-            self.resampler = Some(RowResampler::new(w, h, dst_w, dst_h));
+            self.resampler = Some(RowResampler::area(w, h, dst_w, dst_h, self.smooth));
         }
     }
 

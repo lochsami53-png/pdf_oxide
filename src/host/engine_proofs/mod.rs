@@ -132,6 +132,8 @@ mod render_gaps;
 #[cfg(feature = "rendering")]
 mod render_region_crop;
 #[cfg(feature = "rendering")]
+mod render_resampling;
+#[cfg(feature = "rendering")]
 mod render_stream;
 mod scan_proof;
 #[cfg(feature = "rendering")]
