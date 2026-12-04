@@ -1310,9 +1310,13 @@ fn extract_image(
         } else {
             // The samples are the decoded raster, so their size and depth are
             // theirs, as for a reduced JPX decode.
-            let (pixels, format, decoded_w, decoded_h) = decode_dct_stream(xobject, target)?;
+            let (pixels, format, decoded_w, decoded_h, decoded_through_decode) = decode_dct_stream(xobject, target)?;
             jpx_decoded_dims = Some((decoded_w, decoded_h));
             stored_bpc = 8;
+            if decoded_through_decode {
+                samples_are_raw = false;
+                decode_folded_in = true;
+            }
             ImageData::Raw { pixels, format }
         }
     } else if is_ccitt {
@@ -2828,7 +2832,7 @@ fn jpeg_file(xobject: &crate::object::Object) -> Result<Vec<u8>> {
 fn decode_dct_stream(
     xobject: &crate::object::Object,
     painted: Option<(u32, u32)>,
-) -> Result<(Vec<u8>, PixelFormat, u32, u32)> {
+) -> Result<(Vec<u8>, PixelFormat, u32, u32, bool)> {
     let clamp = |v: u32| u16::try_from(v).unwrap_or(u16::MAX).max(1);
     let source = std::io::BufReader::with_capacity(64 * 1024, crate::decoders::stream::decoded_reader(xobject)?);
     let mut decoder = jpeg_decoder::Decoder::new(source);
@@ -2871,7 +2875,18 @@ fn decode_dct_stream(
             *b = 255 - *b;
         }
     }
-    Ok((pixels, format, u32::from(w), u32::from(h)))
+    // §8.9.5.2: the samples are the codec's, and `/Decode` maps them into the
+    // colour space's range. An Adobe CMYK JPEG stores inverted samples and its
+    // producer says so with `[1 0 1 0 1 0 1 0]`.
+    let ranges = decode_ranges(xobject.as_dict().and_then(|d| d.get("Decode")), channels)
+        .filter(|r| r.iter().any(|&(lo, hi)| (lo, hi) != (0.0, 1.0)));
+    if let Some(ranges) = &ranges {
+        for (i, b) in pixels.iter_mut().enumerate() {
+            let (lo, hi) = ranges[i % channels];
+            *b = ((lo + f32::from(*b) / 255.0 * (hi - lo)) * 255.0).round().clamp(0.0, 255.0) as u8;
+        }
+    }
+    Ok((pixels, format, u32::from(w), u32::from(h), ranges.is_some()))
 }
 
 /// [`scan_app14_color_transform`] over a stream: the marker segments up to the

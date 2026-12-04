@@ -262,3 +262,52 @@ fn a_cmyk_jpeg_on_a_lane_is_not_held_as_a_file() {
     drop(cursor);
     assert!(growth < bound, "ImageCursor::open grew the thread by {growth} bytes, the raster is {raster}");
 }
+
+/// A one-image document whose DCT stream carries `extra` entries (a `/Decode`).
+fn document_with(space: &str, extra: &str, width: u16, height: u16, jpeg: &[u8]) -> PdfDocument {
+    PdfDocument::from_bytes(pdf_from_objects(&[
+        b"1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n".to_vec(),
+        b"2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n".to_vec(),
+        b"3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] >>\nendobj\n".to_vec(),
+        stream_object(
+            4,
+            &format!(
+                "/Type /XObject /Subtype /Image /Width {width} /Height {height} /ColorSpace {space} \
+                 /BitsPerComponent 8 /Filter /DCTDecode {extra}"
+            ),
+            jpeg,
+        ),
+    ]))
+    .unwrap()
+}
+
+/// An Adobe CMYK JPEG stores its samples inverted, and the producer says so
+/// with `/Decode [1 0 1 0 1 0 1 0]` (ISO 32000-1, 8.9.5.2): the ink is the
+/// stored sample run through that array. A lane that decodes the stream reads
+/// the array on every path, for transform 0 and transform 2 alike, and
+/// `/Decode [0 1 ...]` leaves the stored samples as they are. No Dart battery
+/// can observe this at the sample: a render shows it only through the
+/// colour conversion.
+#[test]
+fn a_cmyk_jpeg_is_read_through_its_decode_array() {
+    let cmyk = noise_jpeg(jpeg_encoder::ColorType::Cmyk, 96, 64, 90);
+    let ycck = noise_jpeg(jpeg_encoder::ColorType::Ycck, 96, 64, 90);
+    for (name, jpeg) in [("transform 0", cmyk), ("transform 2", ycck)] {
+        let stored = decode_cmyk_jpeg_to_raw_cmyk(&jpeg).unwrap();
+        let reversed: Vec<u8> = stored.iter().map(|b| 255 - b).collect();
+        for (decode, want) in [
+            ("/Decode [1 0 1 0 1 0 1 0]", &reversed),
+            ("/Decode [0 1 0 1 0 1 0 1]", &stored),
+            ("", &stored),
+        ] {
+            let doc = document_with("/DeviceCMYK", decode, 96, 64, &jpeg);
+            let object = doc.load_object(ObjectRef::new(4, 0)).unwrap();
+            let image = extract_image_from_xobject_at(Some(&doc), &object, None, None, Some((96, 64))).unwrap();
+            let ImageData::Raw { pixels, .. } = image.data() else { panic!("{name} {decode}: not decoded") };
+            assert!(pixels == want, "{name} {decode}: the extractor's samples");
+            let mut source = open_cmyk_source(&doc);
+            let read = rows_of(|row| source.read(&doc, row).unwrap(), 64, 96 * 4);
+            assert!(&read == want, "{name} {decode}: the CMYK rows");
+        }
+    }
+}
