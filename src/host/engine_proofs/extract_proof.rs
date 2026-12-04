@@ -553,6 +553,25 @@ fn the_all_and_none_colorants_of_a_separation_image() {
     assert!(none.chunks_exact(4).all(|px| px[3] == 0), "/None paints nothing");
 }
 
+/// A `/None` colorant among real inks of a DeviceN image reaches the tint
+/// transform with its sample, as ISO 32000-1, 8.6.6.5 says for a space that
+/// reverts to its alternate: "those components shall be passed to the tint
+/// transformation function, which may use them as desired". The function here
+/// averages all three components, so the pixel is 85 where a reader that
+/// dropped the `/None` sample would draw 170. A Dart battery sees only the PNG,
+/// never the components the transform was given.
+#[test]
+fn a_none_colorant_among_the_inks_of_a_devicen_image_reaches_the_tint_transform() {
+    let samples: Vec<u8> = (0..8 * 8).flat_map(|_| [255u8, 0, 255]).collect();
+    let dict = "/Width 8 /Height 8 /BitsPerComponent 8 /ColorSpace [/DeviceN [/A /B /None] /DeviceGray 6 0 R]";
+    let function = stream_object(6, "/FunctionType 4 /Domain [0 1 0 1 0 1] /Range [0 1]", b"{ add add 3 div 1 exch sub }");
+    let (_, rgba) = only_image(one_image_pdf(dict, &samples, Some(function)));
+    for px in rgba.chunks_exact(4) {
+        assert!((i32::from(px[0]) - 85).abs() <= 2, "a pixel gave {}, want 85 with /None passed to the tint", px[0]);
+        assert_eq!(px[3], 255, "the pixel paints");
+    }
+}
+
 /// An Indexed image over a Separation base, and over a two-ink DeviceN base,
 /// is written in the colours the tint transform gives each palette entry,
 /// not the tint bytes read as RGB.
