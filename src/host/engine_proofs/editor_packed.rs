@@ -17,7 +17,7 @@ fn source_bytes() -> Vec<u8> {
     let mut objects = vec![
         b"1 0 obj\n<< /Type /Catalog /Pages 2 0 R /Extra 4 0 R >>\nendobj\n".to_vec(),
         b"2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n".to_vec(),
-        b"3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 10 10] >>\nendobj\n".to_vec(),
+        b"3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 10 10] /Resources << >> >>\nendobj\n".to_vec(),
     ];
     for id in 4..4 + EXTRA {
         let next = if id + 1 < 4 + EXTRA { format!("{} 0 R", id + 1) } else { "null".to_string() };

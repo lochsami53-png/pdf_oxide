@@ -6816,6 +6816,10 @@ impl DocumentEditor {
                                     }
                                 }
 
+                                // ── pdf_manipulator patch: a page with no /Resources, own or inherited, gets an empty one ──
+                                let final_page_obj =
+                                    crate::host::page_resources::complete(&self.source, final_page_obj);
+                                // ── end pdf_manipulator patch ──
                                 let offset = writer.position();
                                 // ── pdf_manipulator patch: a stream is its dictionary and an extent that reads itself ──
                                 write_obj(
@@ -7894,6 +7898,8 @@ impl DocumentEditor {
                     if let (Object::Dictionary(dict), Some(pages_ref)) = (&mut page_obj, output_pages_ref) {
                         dict.insert("Parent".to_string(), Object::Reference(pages_ref));
                     }
+                    // A merged page with no /Resources gets an empty one.
+                    let page_obj = crate::host::page_resources::complete_own(page_obj);
 
                     let offset = writer.position();
                     write_obj(
