@@ -61,6 +61,7 @@ mod group_proof;
 mod reduce_proof;
 #[cfg(feature = "rendering")]
 mod render_named_glyphs;
+mod editor_page_resources;
 mod editor_pages;
 mod editor_resource_prune;
 mod builder_image_stream;
