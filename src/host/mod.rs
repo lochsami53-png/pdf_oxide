@@ -57,6 +57,8 @@ pub(crate) mod font_subset;
 // The faces ship with the same feature pair that carries them today.
 #[cfg(all(feature = "pdfa", feature = "rendering"))]
 pub(crate) mod font_embed;
+#[cfg(all(feature = "pdfa", feature = "rendering"))]
+pub(crate) mod appearance_fill;
 pub mod images;
 pub mod image_embed;
 pub(crate) mod staged;

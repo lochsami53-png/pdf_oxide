@@ -511,6 +511,11 @@ impl PdfAConverter {
             ErrorCode::MissingAppearanceStream => {
                 self.fix_annotation_appearance(editor, error, result)?;
             },
+            // ── pdf_manipulator patch: an annotation with no appearance is given one ──
+            ErrorCode::InvalidAnnotation => {
+                self.fill_annotation_appearances(editor, error, result)?;
+            },
+            // ── end pdf_manipulator patch ──
             // Errors that cannot be automatically fixed
             ErrorCode::FontMissingTables
             | ErrorCode::FontInvalidEncoding
@@ -523,7 +528,6 @@ impl PdfAConverter {
             | ErrorCode::InvalidStructureTree
             | ErrorCode::MultimediaNotAllowed
             | ErrorCode::ExternalContentNotAllowed
-            | ErrorCode::InvalidAnnotation
             | ErrorCode::InvalidAction
             | ErrorCode::LaunchActionNotAllowed
             | ErrorCode::MissingAfRelationship
@@ -1413,6 +1417,49 @@ impl PdfAConverter {
         ));
         Ok(())
     }
+
+    // ── pdf_manipulator patch: an annotation with no appearance is given one ──
+    /// Give every annotation that lacks a normal appearance one
+    /// (`host::appearance_fill`); one that cannot be given it is an error, so
+    /// the file is not marked.
+    #[cfg(feature = "rendering")]
+    fn fill_annotation_appearances(
+        &self,
+        editor: &mut DocumentEditor,
+        _error: &ComplianceError,
+        result: &mut ConversionResult,
+    ) -> Result<()> {
+        let filled = crate::host::appearance_fill::fill_missing_appearances(editor, &self.cancel)?;
+        if filled.added > 0 {
+            result.add_action(
+                ConversionAction::new(
+                    ActionType::FixedAnnotation,
+                    format!("Gave {} annotation(s) a normal appearance", filled.added),
+                )
+                .with_fixed_error(ErrorCode::InvalidAnnotation),
+            );
+        }
+        for reason in filled.refused {
+            result.add_error(ConversionError::new(ErrorCode::InvalidAnnotation, reason));
+        }
+        Ok(())
+    }
+
+    /// An appearance is drawn with the rendering feature's generator and fonts.
+    #[cfg(not(feature = "rendering"))]
+    fn fill_annotation_appearances(
+        &self,
+        _editor: &mut DocumentEditor,
+        error: &ComplianceError,
+        result: &mut ConversionResult,
+    ) -> Result<()> {
+        result.add_error(ConversionError::new(
+            ErrorCode::InvalidAnnotation,
+            format!("Cannot automatically fix: {}", error.message),
+        ));
+        Ok(())
+    }
+    // ── end pdf_manipulator patch ──
 
     /// Generate XMP metadata for PDF/A.
     fn generate_xmp_metadata(&self) -> String {
