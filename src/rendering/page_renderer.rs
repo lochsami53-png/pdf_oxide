@@ -5217,6 +5217,9 @@ impl PageRenderer {
         rect: (u32, u32, u32),
         width: u32,
         height: u32,
+        // ── pdf_manipulator patch: a stencil is smoothed only when its /Interpolate is true ──
+        smooth: bool,
+        // ── end pdf_manipulator patch ──
         transform: Transform,
         clip_mask: Option<&tiny_skia::Mask>,
         gs: &GraphicsState,
@@ -5261,7 +5264,7 @@ impl PageRenderer {
             (x0 as i32, y0 as i32),
             (width, height),
             // ── pdf_manipulator patch: a large enlargement is smoothed only when the image's /Interpolate is true ──
-            &pixmap_paint_for_image_blit(image_transform, 1.0, "Normal", true),
+            &pixmap_paint_for_image_blit(image_transform, 1.0, "Normal", smooth),
             // ── end pdf_manipulator patch ──
             image_transform,
             clip_mask,
@@ -5392,8 +5395,8 @@ impl PageRenderer {
         };
         let (width, height) = cursor.size();
         let image_transform = image_unit_square_transform(transform, width, height);
-        // A stencil is smoothed when it is enlarged, whatever its /Interpolate.
-        let paint = pixmap_paint_for_image_blit(image_transform, 1.0, &gs.blend_mode, true);
+        let smooth = cursor.smooth();
+        let paint = pixmap_paint_for_image_blit(image_transform, 1.0, &gs.blend_mode, smooth);
 
         // Only the stencil samples the band reaches become pixels.
         match Self::source_rect(pixmap, image_transform, width, height) {
@@ -5409,6 +5412,7 @@ impl PageRenderer {
                         (x0, x1, y0),
                         width,
                         height,
+                        smooth,
                         transform,
                         clip_mask,
                         gs,
@@ -11484,7 +11488,7 @@ fn image_unit_square_transform(parent: Transform, src_w: u32, src_h: u32) -> Tra
 /// times or more in both directions takes the sample under each pixel, with
 /// no smoothing (ISO 32000-1 8.9.5.3 requires none); a smaller enlargement
 /// is smoothed as the other renderers do.
-fn pixmap_paint_for_image_blit(
+pub(crate) fn pixmap_paint_for_image_blit(
     image_transform: Transform,
     opacity: f32,
     blend_mode_pdf: &str,

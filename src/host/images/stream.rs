@@ -1228,6 +1228,7 @@ pub(crate) struct StencilCursor {
     /// reads, the page as it would look with the stencil absent.
     failed: bool,
     reduce: Option<StencilReduce>,
+    smooth: bool,
 }
 
 impl StencilCursor {
@@ -1250,7 +1251,12 @@ impl StencilCursor {
                 cov: vec![0; width as usize * 4],
             }
         });
-        Ok(Self { rows, failed: false, reduce })
+        Ok(Self { rows, failed: false, reduce, smooth: interpolates(doc, xobject) })
+    }
+
+    /// Whether the stencil's `/Interpolate` is true.
+    pub(crate) fn smooth(&self) -> bool {
+        self.smooth
     }
 
     /// The size the stencil is painted at: its own, or its footprint when it
@@ -1597,7 +1603,7 @@ impl MaskRows {
 
 /// Whether the image asks to be smoothed when it is enlarged: its
 /// `/Interpolate` is true (absent means false).
-fn interpolates(doc: &crate::document::PdfDocument, xobject: &Object) -> bool {
+pub(crate) fn interpolates(doc: &crate::document::PdfDocument, xobject: &Object) -> bool {
     xobject
         .as_dict()
         .and_then(|dict| dict.get("Interpolate"))

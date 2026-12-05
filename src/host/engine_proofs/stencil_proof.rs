@@ -374,6 +374,73 @@ fn a_stencil_larger_than_its_footprint_bands_equal_the_whole_canvas() {
     prove_bands(&fixture);
 }
 
+/// A page with one 2x2 stencil, a checkerboard, under `cm`, with `extra` in
+/// its dictionary; the pixels' gray levels, row by row.
+fn enlarged_stencil_rows(cm: &str, extra: &str) -> Vec<Vec<u8>> {
+    // Row 0 paints its left sample, row 1 its right; each row is one byte.
+    let dict = format!(
+        "/Type /XObject /Subtype /Image /ImageMask true /Width 2 /Height 2 \
+         /BitsPerComponent 1 {extra}"
+    );
+    let mut fixture = Fixture::new("stencil_enlarged", &format!("q {cm} cm /St Do Q\n"));
+    fixture.resources = "/XObject << /St 5 0 R >>".to_string();
+    fixture.extra = vec![stream_object(5, &dict, &[0x40, 0x80])];
+    let doc = PdfDocument::from_bytes(fixture.pdf()).expect("fixture parses");
+    let rendered =
+        crate::rendering::render_page(&doc, 0, &RenderOptions::with_dpi(72)).expect("renders");
+    let pixels = image::load_from_memory(&rendered.data).expect("PNG decodes").to_rgba8();
+    pixels.rows().map(|row| row.map(|p| p.0[0]).collect()).collect()
+}
+
+fn blended(rows: &[Vec<u8>]) -> usize {
+    rows.iter().flatten().filter(|&&v| v != 0 && v != 255).count()
+}
+
+/// A stencil is resampled by the rule of a sampled image: enlarged four times
+/// or more without `/Interpolate` it keeps its samples, with it the samples
+/// blend, and enlarged less than four times it blends whatever it says. No
+/// Dart battery sees it: the audit's rows compare whole pages with other
+/// renderers within a tolerance, which a few blended pixels along an edge
+/// stay inside.
+#[test]
+fn an_enlarged_stencil_is_smoothed_only_with_interpolate_or_under_four_times() {
+    let crisp = enlarged_stencil_rows("16 0 0 16 0 184", "");
+    assert_eq!(blended(&crisp), 0, "an eightfold enlargement keeps the stencil's samples");
+    assert_eq!((crisp[4][4], crisp[4][12], crisp[12][4], crisp[12][12]), (0, 255, 255, 0));
+
+    let smooth = enlarged_stencil_rows("16 0 0 16 0 184", "/Interpolate true");
+    assert!(blended(&smooth) > 20, "/Interpolate true blends the samples: {}", blended(&smooth));
+
+    let small = enlarged_stencil_rows("4 0 0 4 0 196", "");
+    assert!(blended(&small) > 0, "a twofold enlargement blends the samples");
+}
+
+/// An inline image mask asks for smoothing with `/I true`, the abbreviation of
+/// `/Interpolate`, and keeps its samples without it. No Dart battery sees it,
+/// for the reason of the proof above.
+#[test]
+fn an_inline_stencil_reads_the_abbreviated_interpolate() {
+    let rows = |extra: &str| {
+        // Two rows of one byte, `@` (the left sample paints, the right not).
+        let content =
+            format!("q 16 0 0 16 0 184 cm BI /W 2 /H 2 /IM true /BPC 1 {extra}ID @@\nEI Q\n");
+        let doc = PdfDocument::from_bytes(Fixture::new("stencil_inline", &content).pdf())
+            .expect("fixture parses");
+        let rendered =
+            crate::rendering::render_page(&doc, 0, &RenderOptions::with_dpi(72)).expect("renders");
+        let pixels = image::load_from_memory(&rendered.data).expect("PNG decodes").to_rgba8();
+        pixels
+            .rows()
+            .map(|row| row.map(|p| p.0[0]).collect::<Vec<u8>>())
+            .collect::<Vec<_>>()
+    };
+    let crisp = rows("");
+    assert_eq!(blended(&crisp), 0, "without /I the samples stay");
+    assert_eq!((crisp[4][4], crisp[4][12]), (0, 255));
+    let smooth = rows("/I true ");
+    assert!(blended(&smooth) > 20, "/I true blends the samples: {}", blended(&smooth));
+}
+
 fn render_page(doc: &PdfDocument) -> Vec<u8> {
     let mut renderer = PageRenderer::new(RenderOptions::with_dpi(72).with_transparent_background());
     let mut raster = Vec::new();

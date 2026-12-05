@@ -2796,6 +2796,9 @@ fn blit_image_plane_to_plate(
     src_w: u32,
     src_h: u32,
     transform: Transform,
+    // ── pdf_manipulator patch: an image is smoothed on a plate by the same rule as on the page ──
+    smooth: bool,
+    // ── end pdf_manipulator patch ──
     clip: Option<&Mask>,
 ) {
     // Build an opaque RGBA buffer where every channel carries the plane
@@ -2820,9 +2823,14 @@ fn blit_image_plane_to_plate(
     let image_transform = transform
         .pre_translate(0.0, 1.0)
         .pre_scale(1.0 / src_w as f32, -1.0 / src_h as f32);
-    let mut paint = tiny_skia::PixmapPaint::default();
-    paint.blend_mode = tiny_skia::BlendMode::SourceOver;
-    paint.quality = tiny_skia::FilterQuality::Bilinear;
+    // ── pdf_manipulator patch: an image is smoothed on a plate by the same rule as on the page ──
+    let paint = super::page_renderer::pixmap_paint_for_image_blit(
+        image_transform,
+        1.0,
+        "Normal",
+        smooth,
+    );
+    // ── end pdf_manipulator patch ──
     dst.draw_pixmap(0, 0, src.as_ref(), &paint, image_transform, clip);
 }
 
@@ -3054,7 +3062,18 @@ fn paint_image_to_plates(
                 apply_decode_to_plane(&mut plane, dmin, dmax);
             }
         }
-        blit_image_plane_to_plate(&mut pixmaps[i], &plane, w as u32, h as u32, transform, clip);
+        // ── pdf_manipulator patch: an image is smoothed on a plate by the same rule as on the page ──
+        let smooth = crate::host::images::stream::interpolates(ctx.doc, xobject);
+        blit_image_plane_to_plate(
+            &mut pixmaps[i],
+            &plane,
+            w as u32,
+            h as u32,
+            transform,
+            smooth,
+            clip,
+        );
+        // ── end pdf_manipulator patch ──
     }
     Ok(())
 }
@@ -3242,9 +3261,15 @@ fn paint_image_mask_to_plates(
         let image_transform = transform
             .pre_translate(0.0, 1.0)
             .pre_scale(1.0 / w as f32, -1.0 / h as f32);
-        let mut paint = tiny_skia::PixmapPaint::default();
-        paint.blend_mode = tiny_skia::BlendMode::SourceOver;
-        paint.quality = tiny_skia::FilterQuality::Bilinear;
+        // ── pdf_manipulator patch: an image is smoothed on a plate by the same rule as on the page ──
+        let smooth = crate::host::images::stream::interpolates(ctx.doc, xobject);
+        let paint = super::page_renderer::pixmap_paint_for_image_blit(
+            image_transform,
+            1.0,
+            "Normal",
+            smooth,
+        );
+        // ── end pdf_manipulator patch ──
         pixmaps[i].draw_pixmap(0, 0, src.as_ref(), &paint, image_transform, clip);
     }
     Ok(())

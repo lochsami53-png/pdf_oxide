@@ -510,13 +510,15 @@ fn qa3_image_do_aa_edge_gets_fractional_coverage_after_fix() {
     // the boundary, producing strictly fractional coverage on a band
     // of raster pixels centered on the boundary.
     let mask_bytes: [u8; 8] = [0x00, 0x00, 0x00, 0x00, 0xFF, 0xFF, 0xFF, 0xFF];
+    // ── pdf_manipulator patch: a stencil is smoothed only with /Interpolate ──
     let form_hdr = format!(
         "6 0 obj\n\
         << /Type /XObject /Subtype /Image /Width 8 /Height 8 \
-           /ImageMask true /BitsPerComponent 1 \
+           /ImageMask true /BitsPerComponent 1 /Interpolate true \
            /Length {} >>\nstream\n",
         mask_bytes.len()
     );
+    // ── end pdf_manipulator patch ──
     let mut form_full: Vec<u8> = Vec::new();
     form_full.extend_from_slice(form_hdr.as_bytes());
     form_full.extend_from_slice(&mask_bytes);
