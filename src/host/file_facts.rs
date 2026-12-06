@@ -19,6 +19,9 @@ pub trait Lexical {
     /// Whether anything is recorded; a constant, so a guarded block is gone
     /// from the code that records nothing.
     const ON: bool;
+    /// What a load of one object keeps of its bytes: nothing for an ordinary
+    /// parse, an [`ObjectFacts`] for a validation.
+    type Facts: FactSink;
     /// Records how the hex string with these digits is written.
     fn hex(digits: &[u8]);
     /// Records what the content token `raw`, read as `value`, breaks.
@@ -30,6 +33,7 @@ pub struct Silent;
 
 impl Lexical for Silent {
     const ON: bool = false;
+    type Facts = ();
     #[inline(always)]
     fn hex(_: &[u8]) {}
     #[inline(always)]
@@ -41,6 +45,7 @@ pub struct Recording;
 
 impl Lexical for Recording {
     const ON: bool = true;
+    type Facts = ObjectFacts;
 
     fn hex(digits: &[u8]) {
         let mut count = 0usize;
@@ -93,10 +98,28 @@ fn note(bit: u8) {
     LEXICAL.with(|c| c.set(c.get() | bit));
 }
 
+/// Where a load puts the facts of the object it reads; `()` takes none, and
+/// its `record` is empty, so what it would have computed is never built.
+pub trait FactSink {
+    /// Lets `f` write the facts.
+    fn record(&mut self, f: impl FnOnce(&mut ObjectFacts));
+}
+
+impl FactSink for () {
+    #[inline(always)]
+    fn record(&mut self, _: impl FnOnce(&mut ObjectFacts)) {}
+}
+
+impl FactSink for ObjectFacts {
+    fn record(&mut self, f: impl FnOnce(&mut ObjectFacts)) {
+        f(self);
+    }
+}
+
 /// What the loader found of an indirect object's bytes that breaks a rule of
 /// ISO 19005-2, 6.1.7.1 and 6.1.9. A default value is a clean object.
 #[derive(Debug, Clone, Copy, Default)]
-pub(crate) struct ObjectFacts {
+pub struct ObjectFacts {
     /// The object number, generation number and `obj` are not each separated
     /// by one space.
     pub bad_header_spacing: bool,
@@ -114,7 +137,7 @@ pub(crate) struct ObjectFacts {
 
 /// The same for a stream.
 #[derive(Debug, Clone, Copy, Default)]
-pub(crate) struct StreamFacts {
+pub struct StreamFacts {
     /// `stream` is not followed by CRLF or LF.
     pub bad_stream_end: bool,
     /// `endstream` is not preceded by an end-of-line marker.
