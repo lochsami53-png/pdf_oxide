@@ -128,6 +128,8 @@ impl PdfAValidator {
         // Last validator doesn't need early return check
         cancel.check()?;
         validators::validate_annotations_cancellable(document, level, &mut result, cancel)?;
+        cancel.check()?;
+        validators::validate_actions_and_forms_cancellable(document, level, &mut result, cancel)?;
         // A validator a cancel cut short is not a verdict.
         cancel.check()?;
 

@@ -172,9 +172,9 @@ impl XmpMetadata {
 // ── pdf_manipulator patch: schemas are told apart by namespace, never by prefix ──
 /// The `xmlns` bindings of one element: prefix and namespace, the default
 /// namespace under the empty prefix.
-type Scope = Vec<(String, String)>;
+pub(crate) type Scope = Vec<(String, String)>;
 
-fn namespace_bindings(element: &quick_xml::events::BytesStart) -> Scope {
+pub(crate) fn namespace_bindings(element: &quick_xml::events::BytesStart) -> Scope {
     element
         .attributes()
         .flatten()
@@ -188,7 +188,7 @@ fn namespace_bindings(element: &quick_xml::events::BytesStart) -> Scope {
 
 /// The namespace `prefix` is bound to: the element's own bindings first, then
 /// those of the open elements, innermost first.
-fn namespace_of<'a>(prefix: &str, own: &'a Scope, open: &'a [Scope]) -> Option<&'a str> {
+pub(crate) fn namespace_of<'a>(prefix: &str, own: &'a Scope, open: &'a [Scope]) -> Option<&'a str> {
     own.iter()
         .rev()
         .chain(open.iter().rev().flat_map(|scope| scope.iter().rev()))
@@ -592,6 +592,16 @@ impl XmpExtractor {
     pub(crate) fn read_packet<R: std::io::BufRead>(reader: R) -> Option<XmpMetadata> {
         let mut metadata = XmpMetadata::new();
         Self::read_properties(Reader::from_reader(reader), &mut metadata, None).then_some(metadata)
+    }
+
+    /// [`read_packet`](Self::read_packet) with the properties read as trees,
+    /// each handed to `sink` as it closes.
+    pub(crate) fn read_packet_tree<R: std::io::BufRead>(
+        reader: R,
+        sink: &mut dyn FnMut(XmpNode),
+    ) -> Option<XmpMetadata> {
+        let mut metadata = XmpMetadata::new();
+        Self::read_properties(Reader::from_reader(reader), &mut metadata, Some(sink)).then_some(metadata)
     }
     // ── end pdf_manipulator patch ──
 

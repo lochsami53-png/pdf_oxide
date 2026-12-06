@@ -741,70 +741,18 @@ pub fn validate_annotations_cancellable(
         "Full annotation validation requires page-level access",
     ));
 
-    let resolve = |document: &mut PdfDocument, object: &Object| match object {
-        Object::Reference(r) => document.load_object(*r).ok(),
-        other => Some(other.clone()),
-    };
-    let number = |object: Option<&Object>| {
-        object.and_then(|o| o.as_real().or_else(|| o.as_integer().map(|i| i as f64)))
-    };
+    crate::host::pdfa_checks::validate_annotations(document, result, cancel)
+}
 
-    let page_refs = document.all_page_refs().unwrap_or_default();
-    for (index, page_ref) in page_refs.into_iter().enumerate() {
-        cancel.check()?;
-        let Ok(page) = document.load_object(page_ref) else {
-            continue;
-        };
-        let Some(annots) = page.as_dict().and_then(|d| d.get("Annots")).cloned() else {
-            continue;
-        };
-        let Some(Object::Array(items)) = resolve(document, &annots) else {
-            continue;
-        };
-        for item in items {
-            cancel.check()?;
-            let Some(annotation) = resolve(document, &item) else {
-                continue;
-            };
-            let Some(dict) = annotation.as_dict() else {
-                continue;
-            };
-            let subtype = dict.get("Subtype").and_then(|o| o.as_name()).unwrap_or("");
-            if matches!(subtype, "Popup" | "Link" | "Projection") {
-                continue;
-            }
-            let rect = dict
-                .get("Rect")
-                .and_then(|r| resolve(document, r))
-                .and_then(|r| r.as_array().cloned());
-            if let Some(rect) = rect {
-                let value = |i: usize| number(rect.get(i));
-                if value(0).is_some()
-                    && value(1).is_some()
-                    && value(0) == value(2)
-                    && value(1) == value(3)
-                {
-                    continue;
-                }
-            }
-            let has_normal_appearance = dict
-                .get("AP")
-                .and_then(|ap| resolve(document, ap))
-                .and_then(|ap| ap.as_dict().map(|d| d.contains_key("N")))
-                .unwrap_or(false);
-            if !has_normal_appearance {
-                result.add_error(
-                    ComplianceError::new(
-                        ErrorCode::InvalidAnnotation,
-                        format!("An annotation ({subtype}) has no appearance dictionary"),
-                    )
-                    .with_clause("6.3.3")
-                    .with_location(format!("page {}", index + 1)),
-                );
-            }
-        }
-    }
-    Ok(())
+/// Checks the forms and the actions of the document (ISO 19005-2, 6.4 and
+/// 6.5), stopping with the cancelled error once `cancel` reports cancelled.
+pub fn validate_actions_and_forms_cancellable(
+    document: &mut PdfDocument,
+    _level: PdfALevel,
+    result: &mut ValidationResult,
+    cancel: &crate::cancel::CancelCheck,
+) -> Result<()> {
+    crate::host::pdfa_checks::validate_actions_and_forms(document, result, cancel)
 }
 // ── end pdf_manipulator patch ──
 

@@ -50,10 +50,22 @@ pub mod cpu_clock;
 pub mod positioned_write;
 pub mod text_string;
 pub(crate) mod file_id;
+// The PDF/A rules and what the conversion does about them ship with the PDF/A feature.
+#[cfg(feature = "pdfa")]
+pub(crate) mod pdfa_checks;
+#[cfg(feature = "pdfa")]
+pub(crate) mod pdfa_fixes;
+#[cfg(feature = "pdfa")]
+pub(crate) mod pdfa_rules;
+#[cfg(feature = "pdfa")]
+pub(crate) mod xmp_identification;
+#[cfg(feature = "pdfa")]
 pub(crate) mod xmp_predefined;
 pub(crate) mod xmp_schemas;
 pub(crate) mod xmp_tree;
+#[cfg(feature = "pdfa")]
 pub(crate) mod xmp_types;
+#[cfg(feature = "pdfa")]
 pub(crate) mod xmp_validate;
 pub(crate) mod page_resources;
 pub mod font_optimizer;

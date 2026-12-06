@@ -209,6 +209,12 @@ pub enum ActionType {
     AddedStructure,
     /// Fixed annotation appearance.
     FixedAnnotation,
+    // ── pdf_manipulator patch: actions PDF/A forbids are removed ──
+    /// Removed actions PDF/A forbids.
+    RemovedActions,
+    /// Rewrote the PDF/A identification to the level converted to.
+    RewrotePdfaIdentification,
+    // ── end pdf_manipulator patch ──
     /// Added document language.
     AddedLanguage,
 }
@@ -527,6 +533,18 @@ impl PdfAConverter {
             // ── pdf_manipulator patch: an annotation with no appearance is given one ──
             ErrorCode::InvalidAnnotation => {
                 self.fill_annotation_appearances(editor, error, result)?;
+                self.fix_annotations(editor, result)?;
+            },
+            ErrorCode::InvalidPdfaIdentification => {
+                self.rewrite_pdfa_identification(editor, result)?;
+            },
+            ErrorCode::InvalidAction => {
+                let outcome = crate::host::pdfa_fixes::remove_forbidden_actions(editor, &self.cancel)?;
+                Self::record(outcome, ErrorCode::InvalidAction, result);
+            },
+            ErrorCode::InvalidForm => {
+                let outcome = crate::host::pdfa_fixes::fix_form(editor);
+                Self::record(outcome, ErrorCode::InvalidForm, result);
             },
             // ── end pdf_manipulator patch ──
             // Errors that cannot be automatically fixed
@@ -541,13 +559,11 @@ impl PdfAConverter {
             | ErrorCode::InvalidStructureTree
             | ErrorCode::MultimediaNotAllowed
             | ErrorCode::ExternalContentNotAllowed
-            | ErrorCode::InvalidAction
             | ErrorCode::LaunchActionNotAllowed
             | ErrorCode::MissingAfRelationship
             | ErrorCode::PostScriptNotAllowed
             | ErrorCode::ReferenceXObjectNotAllowed
             | ErrorCode::OptionalContentIssue
-            | ErrorCode::InvalidPdfaIdentification
             // ── pdf_manipulator patch: user metadata is never rewritten to pass a rule ──
             | ErrorCode::InvalidXmpPacket
             | ErrorCode::InvalidXmpProperty
@@ -630,9 +646,18 @@ impl PdfAConverter {
             return self.add_xmp_metadata(editor, result);
         };
         let block = pdfaid_block(self.level.xmp_part(), self.level.xmp_conformance());
-        // No RDF root to splice into: rebuild the packet from scratch.
-        let Spliced::Patched(patched_bytes) = splice_before_rdf_close(&stream_dict, &body, Some(&block))? else {
-            return self.add_xmp_metadata(editor, result);
+        let patched_bytes = match splice_before_rdf_close(&stream_dict, &body, Some(&block))? {
+            Spliced::Patched(bytes) => bytes,
+            // The packet identifies a part, in whole or in part: a second block would say it twice.
+            Spliced::Identified => {
+                result.add_error(ConversionError::new(
+                    ErrorCode::MissingPdfaIdentification,
+                    "The PDF/A identification of the XMP metadata is incomplete and cannot be completed",
+                ));
+                return Ok(());
+            },
+            // No RDF root to splice into: rebuild the packet from scratch.
+            _ => return self.add_xmp_metadata(editor, result),
         };
         // ── end pdf_manipulator patch ──
         stream_dict.insert("Length".to_string(), Object::Integer(patched_bytes.len() as i64));
@@ -697,7 +722,7 @@ impl PdfAConverter {
         };
         let patched_bytes = match splice_before_rdf_close(&stream_dict, &body, None)? {
             Spliced::Patched(bytes) => bytes,
-            Spliced::Unchanged => return Ok(()),
+            Spliced::Unchanged | Spliced::Identified => return Ok(()),
             Spliced::Unreadable => {
                 unfixed(result);
                 return Ok(());
@@ -1493,6 +1518,74 @@ impl PdfAConverter {
         Ok(())
     }
 
+    // ── pdf_manipulator patch: a PDF/A identification of another level is rewritten ──
+    /// Rewrites the PDF/A identification of the metadata to the level of the
+    /// conversion (part, conformance, and without the `amd` and `corr` of the
+    /// old claim). An identification the packet writes so that it cannot be
+    /// rewritten is an error, so the file is not marked.
+    fn rewrite_pdfa_identification(&self, editor: &mut DocumentEditor, result: &mut ConversionResult) -> Result<()> {
+        use crate::host::xmp_identification::{rewrite, Rewritten};
+        let unfixed = |result: &mut ConversionResult, reason: &str| {
+            result.add_error(ConversionError::new(ErrorCode::InvalidPdfaIdentification, reason.to_string()));
+        };
+        let catalog = load_catalog_for_edit(editor)?;
+        let Some(metadata_ref) = catalog.get("Metadata").and_then(|o| o.as_reference()) else {
+            unfixed(result, "The document has no XMP metadata to rewrite the PDF/A identification in");
+            return Ok(());
+        };
+        let current = editor.get_modified(metadata_ref.id).cloned().or_else(|| editor.source().load_object(metadata_ref).ok());
+        let Some(Object::Stream { dict: mut stream_dict, body }) = current else {
+            unfixed(result, "The XMP metadata is not a stream");
+            return Ok(());
+        };
+        match rewrite(&stream_dict, &body, self.level.xmp_part(), self.level.xmp_conformance()) {
+            Rewritten::Done(bytes) => {
+                stream_dict.insert("Length".to_string(), Object::Integer(bytes.len() as i64));
+                // Remove any compression filter — PDF/A requires plaintext XMP.
+                stream_dict.remove("Filter");
+                stream_dict.remove("DecodeParms");
+                editor.insert_modified(metadata_ref.id, Object::stream(stream_dict, bytes));
+                result.add_action(
+                    ConversionAction::new(
+                        ActionType::RewrotePdfaIdentification,
+                        format!(
+                            "Rewrote the PDF/A identification as PDF/A-{}{}",
+                            self.level.xmp_part(),
+                            self.level.xmp_conformance().to_lowercase()
+                        ),
+                    )
+                    .with_fixed_error(ErrorCode::InvalidPdfaIdentification),
+                );
+            },
+            Rewritten::Unchanged => unfixed(result, "The PDF/A identification is not written so that it can be rewritten"),
+            Rewritten::Unreadable => unfixed(result, "The XMP metadata cannot be read as XML"),
+        }
+        Ok(())
+    }
+    // ── end pdf_manipulator patch ──
+
+    // ── pdf_manipulator patch: annotations, forms and actions PDF/A forbids are fixed or refused ──
+    /// Fixes the annotations of the document as far as PDF/A lets them be
+    /// fixed (`host::pdfa_fixes`); what cannot be fixed is an error, so the
+    /// file is not marked.
+    fn fix_annotations(&self, editor: &mut DocumentEditor, result: &mut ConversionResult) -> Result<()> {
+        let outcome = crate::host::pdfa_fixes::fix_annotations(editor, &self.cancel)?;
+        Self::record(outcome, ErrorCode::InvalidAnnotation, result);
+        Ok(())
+    }
+
+    /// Records what a pass of `host::pdfa_fixes` did as fixes of `code`, and
+    /// what it refused as errors.
+    fn record(outcome: crate::host::pdfa_fixes::Outcome, code: ErrorCode, result: &mut ConversionResult) {
+        for (action_type, description) in outcome.done {
+            result.add_action(ConversionAction::new(action_type, description).with_fixed_error(code));
+        }
+        for reason in outcome.refused {
+            result.add_error(ConversionError::new(code, reason));
+        }
+    }
+    // ── end pdf_manipulator patch ──
+
     // ── pdf_manipulator patch: an annotation with no appearance is given one ──
     /// Give every annotation that lacks a normal appearance one
     /// (`host::appearance_fill`); one that cannot be given it is an error, so
@@ -2004,6 +2097,9 @@ enum Spliced {
     Unreadable,
     /// The packet already holds everything that was to be added.
     Unchanged,
+    /// The packet already has properties of the identification schema, so an
+    /// identification block would say it twice.
+    Identified,
     /// The packet with the blocks added.
     Patched(bytes::Bytes),
 }
@@ -2047,6 +2143,9 @@ fn splice_before_rdf_close(
         }
     }
     let Some(close) = close else { return Ok(Spliced::Unreadable) };
+    if identification.is_some() && packet.property_namespaces.contains_key(crate::host::xmp_schemas::PDFA_ID_NAMESPACE) {
+        return Ok(Spliced::Identified);
+    }
     drop(event);
     let mut block = identification.unwrap_or_default().to_string();
     if packet.property_namespaces.contains_key(PDFUA_NAMESPACE) && !packet.extension_namespaces.contains(PDFUA_NAMESPACE)

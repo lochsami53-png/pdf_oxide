@@ -289,6 +289,8 @@ pub enum ErrorCode {
     /// An XMP property that its schema does not define or whose value is of the
     /// wrong type, or an extension schema that is not written as the standard says
     InvalidXmpProperty,
+    /// The interactive form or the catalog holds a key PDF/A forbids
+    InvalidForm,
     // ── end pdf_manipulator patch ──
 
     // Font errors
@@ -383,6 +385,7 @@ impl fmt::Display for ErrorCode {
             ErrorCode::XmpExtensionSchemaMissing => "XMP-005",
             ErrorCode::InvalidXmpPacket => "XMP-006",
             ErrorCode::InvalidXmpProperty => "XMP-007",
+            ErrorCode::InvalidForm => "FORM-001",
             // ── end pdf_manipulator patch ──
             ErrorCode::FontNotEmbedded => "FONT-001",
             ErrorCode::FontMissingTables => "FONT-002",
