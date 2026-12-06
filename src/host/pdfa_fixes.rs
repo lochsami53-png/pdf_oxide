@@ -136,7 +136,7 @@ pub(crate) fn fix_annotations(editor: &mut DocumentEditor, cancel: &CancelCheck)
 
 /// Writes `items` as the annotation array of the page: in the array object
 /// when the page refers to one, in the page otherwise.
-fn store_annotations(editor: &mut DocumentEditor, page_ref: ObjectRef, mut page: Dictionary, items: Vec<Object>) {
+pub(crate) fn store_annotations(editor: &mut DocumentEditor, page_ref: ObjectRef, mut page: Dictionary, items: Vec<Object>) {
     match page.get("Annots") {
         Some(Object::Reference(array)) => editor.insert_modified(array.id, Object::Array(items)),
         _ => {

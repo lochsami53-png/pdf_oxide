@@ -61,7 +61,9 @@ pub(crate) fn fill_missing_appearances(
         let Some(Object::Array(items)) = resolved(editor, annots) else {
             continue;
         };
-        for item in items {
+        let mut rewritten = items.clone();
+        let mut direct_changed = false;
+        for (position, item) in items.into_iter().enumerate() {
             cancel.check()?;
             let Some(Object::Dictionary(annotation)) = resolved(editor, &item) else {
                 continue;
@@ -69,12 +71,9 @@ pub(crate) fn fill_missing_appearances(
             let Some(size) = missing_appearance(editor, &annotation) else {
                 continue;
             };
-            let Object::Reference(annot_ref) = item else {
-                filled.refused.push(format!(
-                    "An annotation on page {} is written inside the page, so it cannot be given an appearance",
-                    page + 1
-                ));
-                continue;
+            let annot_ref = match &item {
+                Object::Reference(r) => Some(*r),
+                _ => None,
             };
             match appearance_of(editor, annot_ref, &annotation, size, &mut fonts) {
                 Ok(normal) => {
@@ -85,10 +84,25 @@ pub(crate) fn fill_missing_appearances(
                     };
                     ap.insert("N".to_string(), normal);
                     updated.insert("AP".to_string(), Object::Dictionary(ap));
-                    editor.insert_modified(annot_ref.id, Object::Dictionary(updated));
+                    match annot_ref {
+                        Some(r) => editor.insert_modified(r.id, Object::Dictionary(updated)),
+                        None => {
+                            rewritten[position] = Object::Dictionary(updated);
+                            direct_changed = true;
+                        },
+                    }
                     filled.added += 1;
                 },
                 Err(reason) => filled.refused.push(reason),
+            }
+        }
+        if direct_changed {
+            let current = editor
+                .get_modified(page_ref.id)
+                .cloned()
+                .unwrap_or(page_object);
+            if let Object::Dictionary(page_dict) = current {
+                crate::host::pdfa_fixes::store_annotations(editor, page_ref, page_dict, rewritten);
             }
         }
     }
@@ -126,7 +140,7 @@ fn missing_appearance(
 /// The `/N` entry for one annotation: a form, or a state dictionary of one.
 fn appearance_of(
     editor: &mut DocumentEditor,
-    annot_ref: ObjectRef,
+    annot_ref: Option<ObjectRef>,
     annotation: &HashMap<String, Object>,
     (width, height): (f64, f64),
     fonts: &mut Fonts,
@@ -137,6 +151,8 @@ fn appearance_of(
     let mut resources = None;
     let mut state = None;
     if is_widget {
+        let annot_ref = annot_ref
+            .ok_or_else(|| "A widget is written inside the page, so it cannot be read to draw its appearance".to_string())?;
         let parsed = editor
             .source()
             .parse_annotation(annot_ref)

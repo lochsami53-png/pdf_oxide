@@ -3,7 +3,7 @@
 //! of its annotations.
 
 use super::dicts::Cs;
-use super::{dictionary_of, Devices, IssueKind, Key, Loc, Node, Walk};
+use super::{dictionary_of, Devices, Edit, IssueKind, Key, Loc, Node, Patch, Walk};
 use crate::content::operators::Operator;
 use crate::error::Result;
 use crate::object::Object;
@@ -32,6 +32,9 @@ pub(super) struct Ctx {
     /// Whether colours set here are ignored (a glyph procedure that starts with `d1`).
     pub uncoloured: bool,
     pub depth: usize,
+    /// The change that gives a page the resources it draws with, when it
+    /// inherits them.
+    pub fix: Option<Patch>,
     /// Where the stream is, for messages.
     pub place: &'static str,
 }
@@ -91,6 +94,7 @@ impl Walk<'_> {
             parent: inherits.then(|| resources.clone()),
             uncoloured: false,
             depth: 0,
+            fix: inherits.then(|| inherited_resources_patch(&page, &resources)).flatten(),
             place: "the page",
         };
         if let Ok(operators) = self.document.page_operators(index) {
@@ -180,7 +184,7 @@ impl Walk<'_> {
             IssueKind::Graphics,
             "6.2.2",
             format!("The content stream of {} uses the {category} resource {name}, which only the resources it inherits define", ctx.place),
-            None,
+            ctx.fix.clone(),
         );
         Some(found)
     }
@@ -398,6 +402,7 @@ impl Walk<'_> {
             parent,
             uncoloured: ctx.uncoloured,
             depth: ctx.depth + 1,
+            fix: None,
             place,
         };
         if let Ok(operators) = self.document.form_operators(reference) {
@@ -426,6 +431,7 @@ impl Walk<'_> {
             parent,
             uncoloured: false,
             depth: ctx.depth + 1,
+            fix: None,
             place: "a Type 3 glyph procedure",
         };
         let Some(procedures) = self.entry(&font, "CharProcs") else {
@@ -488,6 +494,7 @@ impl Walk<'_> {
                     parent,
                     uncoloured: !coloured,
                     depth: ctx.depth + 1,
+                    fix: None,
                     place: "a tiling pattern",
                 };
                 if let Ok(operators) = self.document.form_operators(reference) {
@@ -557,6 +564,7 @@ impl Walk<'_> {
                 defaults: defaults_of(self, resources),
                 uncoloured: false,
                 depth: 0,
+                fix: None,
                 place: "an annotation",
             };
             let streams: Vec<Node> = match &normal.object {
@@ -576,6 +584,18 @@ impl Walk<'_> {
         }
         Ok(())
     }
+}
+
+/// The change that writes the resources a page inherits into the page: the
+/// object they are stored as when they are one (pages that inherit the same
+/// object then share it), a copy otherwise.
+fn inherited_resources_patch(page: &Node, resources: &Node) -> Option<Patch> {
+    dictionary_of(&resources.object)?;
+    let value = match resources.at.root.filter(|_| resources.at.path.is_empty()) {
+        Some(reference) => Object::Reference(reference),
+        None => resources.object.clone(),
+    };
+    Some(Patch { at: page.at.clone(), edits: vec![Edit::Set("Resources", value)] })
 }
 
 /// Whether the object a node was read from has no entry `key` of its own.

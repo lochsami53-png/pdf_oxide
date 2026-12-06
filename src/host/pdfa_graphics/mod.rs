@@ -127,7 +127,8 @@ pub(super) struct Walk<'a> {
 
 impl<'a> Walk<'a> {
     pub fn raise(&mut self, kind: IssueKind, clause: &'static str, message: String, patch: Option<Patch>) {
-        if self.reported.insert(format!("{clause}|{message}")) {
+        let place = patch.as_ref().and_then(|p| p.at.root).map(|r| r.id);
+        if self.reported.insert(format!("{clause}|{message}|{place:?}")) {
             self.issues.push(Issue { kind, clause, message, patch, device: None });
         }
     }
