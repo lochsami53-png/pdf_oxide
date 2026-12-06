@@ -39,7 +39,7 @@ pub(crate) mod render_stream;
 pub(crate) mod resource_prune;
 pub(crate) mod row_space;
 pub(crate) mod ruling_grid;
-pub(crate) mod file_facts;
+pub mod file_facts;
 pub(crate) mod scan;
 pub(crate) mod forward;
 pub(crate) mod span_index;

@@ -4,12 +4,69 @@
 //! a number or a string is as written.
 //!
 //! The loader records them where it already reads those bytes (see
-//! `PdfDocument::object_facts`, the lexers' calls of [`note`]); nothing here
-//! reads a file. A fact costs nothing to a load that does not ask for it: the
-//! lexers set a bit of a thread-local word only for a token that breaks a rule,
-//! and the object facts are a few booleans on the loader's stack.
+//! `PdfDocument::object_facts` and the content lexer); nothing here reads a
+//! file. The lexers and the loader take a [`Lexical`] type: [`Silent`] for an
+//! ordinary parse, whose methods are empty and whose guard `ON` is a constant,
+//! so the code compiles to what it was without the facts; [`Recording`] for a
+//! validation, which keeps what it is told.
 
 use std::cell::Cell;
+
+use crate::object::Object;
+
+/// What a lexer or the loader tells of the bytes it reads.
+pub trait Lexical {
+    /// Whether anything is recorded; a constant, so a guarded block is gone
+    /// from the code that records nothing.
+    const ON: bool;
+    /// Records how the hex string with these digits is written.
+    fn hex(digits: &[u8]);
+    /// Records what the content token `raw`, read as `value`, breaks.
+    fn token(raw: &[u8], value: &Object);
+}
+
+/// An ordinary parse: nothing is recorded.
+pub struct Silent;
+
+impl Lexical for Silent {
+    const ON: bool = false;
+    #[inline(always)]
+    fn hex(_: &[u8]) {}
+    #[inline(always)]
+    fn token(_: &[u8], _: &Object) {}
+}
+
+/// A validation: the rules the tokens break are kept for [`take`].
+pub struct Recording;
+
+impl Lexical for Recording {
+    const ON: bool = true;
+
+    fn hex(digits: &[u8]) {
+        let mut count = 0usize;
+        for c in digits.iter().filter(|c| !c.is_ascii_whitespace()) {
+            count += 1;
+            if !c.is_ascii_hexdigit() {
+                note(HEX_BAD);
+            }
+        }
+        if count % 2 == 1 {
+            note(HEX_ODD);
+        }
+    }
+
+    fn token(raw: &[u8], value: &Object) {
+        if raw.first() == Some(&b'<') && raw.get(1) != Some(&b'<') {
+            Self::hex(&raw[1..raw.len().saturating_sub(1).max(1)]);
+        }
+        match value {
+            Object::Integer(n) if n.unsigned_abs() > i32::MAX as u64 => note(INT_RANGE),
+            Object::String(text) if text.len() > 32767 => note(STRING_LENGTH),
+            Object::Name(name) if name.chars().count() > 127 => note(NAME_LENGTH),
+            _ => {},
+        }
+    }
+}
 
 /// A hex string with an odd number of digits.
 pub(crate) const HEX_ODD: u8 = 1;
@@ -24,27 +81,16 @@ pub(crate) const NAME_LENGTH: u8 = 16;
 
 thread_local! {
     static LEXICAL: Cell<u8> = const { Cell::new(0) };
-    static ACTIVE: Cell<bool> = const { Cell::new(false) };
 }
 
-/// Starts listening: the tokens read until [`stop`] are the ones noted.
-pub(crate) fn start() {
-    LEXICAL.with(|c| c.set(0));
-    ACTIVE.with(|a| a.set(true));
-}
-
-/// Stops listening and gives the rules the tokens read since [`start`] broke.
-pub(crate) fn stop() -> u8 {
-    ACTIVE.with(|a| a.set(false));
+/// The rules the recording tokens of this thread broke since the last call,
+/// forgotten by the call.
+pub(crate) fn take() -> u8 {
     LEXICAL.with(|c| c.replace(0))
 }
 
-/// Records that the token being read breaks the rule `bit` names, when
-/// someone listens.
-pub(crate) fn note(bit: u8) {
-    if ACTIVE.with(Cell::get) {
-        LEXICAL.with(|c| c.set(c.get() | bit));
-    }
+fn note(bit: u8) {
+    LEXICAL.with(|c| c.set(c.get() | bit));
 }
 
 /// What the loader found of an indirect object's bytes that breaks a rule of

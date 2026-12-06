@@ -457,7 +457,7 @@ impl Scan {
     }
 }
 
-impl<R: Read> Lexer<R> {
+impl<R: Read, N: crate::host::file_facts::Lexical> Lexer<R, N> {
     /// Reads the data of an inline image, after its `ID` and the one
     /// white-space byte that follows it, and consumes it with the `EI`.
     /// Returns the data when `collect` is set and an empty vector otherwise,

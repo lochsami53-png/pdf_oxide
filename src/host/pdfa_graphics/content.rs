@@ -6,6 +6,7 @@ use super::dicts::Cs;
 use super::{dictionary_of, Devices, Edit, IssueKind, Key, Loc, Node, Patch, Walk};
 use crate::content::operators::Operator;
 use crate::error::Result;
+use crate::host::file_facts::Recording;
 use crate::object::Object;
 
 /// The deepest nesting of forms, patterns and glyph procedures followed.
@@ -101,7 +102,7 @@ impl Walk<'_> {
             fix: inherits.then(|| inherited_resources_patch(&page, &resources)).flatten(),
             place: "the page",
         };
-        if let Ok(operators) = self.document.page_operators(index) {
+        if let Ok(operators) = self.document.page_operators_as::<Recording>(index) {
             let operators = operators.with_cancel(self.cancel.clone());
             self.run(operators, &ctx, GState::default())?;
         }
@@ -205,9 +206,8 @@ impl Walk<'_> {
         let mut operators = operators;
         loop {
             // What the lexer notes of the bytes of the next operator.
-            crate::host::file_facts::start();
             let next = operators.next();
-            for found in crate::host::pdfa_file::lexical_issues(crate::host::file_facts::stop(), "a content stream") {
+            for found in crate::host::pdfa_file::lexical_issues(crate::host::file_facts::take(), "a content stream") {
                 self.raise(IssueKind::File, found.clause, found.message, None);
             }
             let Some(operator) = next else {
@@ -443,7 +443,7 @@ impl Walk<'_> {
             fix: None,
             place,
         };
-        if let Ok(operators) = self.document.form_operators(reference) {
+        if let Ok(operators) = self.document.form_operators_as::<Recording>(reference) {
             let operators = operators.with_cancel(self.cancel.clone());
             self.run(operators, &inner, state)?;
         }
@@ -490,7 +490,7 @@ impl Walk<'_> {
             if !self.first_visit("charproc", &procedure) {
                 continue;
             }
-            if let Ok(operators) = self.document.form_operators(reference) {
+            if let Ok(operators) = self.document.form_operators_as::<Recording>(reference) {
                 let operators = operators.with_cancel(self.cancel.clone());
                 self.run(operators, &inner, GState::default())?;
             }
@@ -535,7 +535,7 @@ impl Walk<'_> {
                     fix: None,
                     place: "a tiling pattern",
                 };
-                if let Ok(operators) = self.document.form_operators(reference) {
+                if let Ok(operators) = self.document.form_operators_as::<Recording>(reference) {
                     let operators = operators.with_cancel(self.cancel.clone());
                     self.run(operators, &inner, GState::default())?;
                 }

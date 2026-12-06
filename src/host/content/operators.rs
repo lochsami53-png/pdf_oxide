@@ -39,6 +39,7 @@
 
 use super::inline::{ImageSpec, Resolver};
 use super::lexer::{Lexer, Token, TokenKind};
+use crate::host::file_facts::{Lexical, Silent};
 use crate::cancel::CancelCheck;
 use crate::content::operators::Operator;
 use crate::content::parser::build_operator;
@@ -199,8 +200,8 @@ enum Frame {
 }
 
 /// Iterator over the operators of a content stream; see the module docs.
-pub struct Operators<R: Read> {
-    lexer: Lexer<R>,
+pub struct Operators<R: Read, N: Lexical = Silent> {
+    lexer: Lexer<R, N>,
     mode: Mode,
     stack: Vec<Frame>,
     pending: SmallVec<[Object; 6]>,
@@ -242,14 +243,22 @@ pub struct Operators<R: Read> {
     skip_paths: bool,
 }
 
-impl<R: Read> Operators<R> {
+impl<R: Read> Operators<R, Silent> {
     /// Operators of `reader` in `mode`.
     pub fn new(reader: R, mode: Mode) -> Self {
         Self::from_lexer(Lexer::new(reader), mode)
     }
+}
+
+impl<R: Read, N: Lexical> Operators<R, N> {
+    /// Operators of `reader` in `mode` that tell `N` what their values break.
+    pub fn of(reader: R, mode: Mode) -> Self {
+        Self::from_lexer(Lexer::of(reader), mode)
+    }
+
 
     /// Operators over a lexer the caller built (a different window size).
-    pub fn from_lexer(lexer: Lexer<R>, mode: Mode) -> Self {
+    pub fn from_lexer(lexer: Lexer<R, N>, mode: Mode) -> Self {
         Self {
             lexer,
             mode,
@@ -355,7 +364,7 @@ impl<R: Read> Operators<R> {
     }
 
     /// The lexer, for its window size and damage counters.
-    pub fn lexer(&self) -> &Lexer<R> {
+    pub fn lexer(&self) -> &Lexer<R, N> {
         &self.lexer
     }
 
@@ -613,7 +622,7 @@ pub trait OperatorStream: Iterator<Item = Result<Operator>> {
     fn tj_continues(&self) -> bool;
 }
 
-impl<R: Read> OperatorStream for Operators<R> {
+impl<R: Read, N: Lexical> OperatorStream for Operators<R, N> {
     fn tj_continued(&self) -> bool {
         self.tj_continued
     }
@@ -677,7 +686,7 @@ pub fn consumed_names(op: &Operator) -> SmallVec<[&str; 2]> {
     names
 }
 
-impl<R: Read> Iterator for Operators<R> {
+impl<R: Read, N: Lexical> Iterator for Operators<R, N> {
     type Item = Result<Operator>;
 
     fn next(&mut self) -> Option<Self::Item> {

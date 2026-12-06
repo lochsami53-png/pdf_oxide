@@ -167,6 +167,13 @@ pub fn decode_literal_string_escapes(raw: &[u8]) -> Vec<u8> {
 /// - Nested structures are malformed (unclosed arrays/dicts)
 /// - Hex strings contain invalid hex digits
 pub fn parse_object(input: &[u8]) -> IResult<&[u8], Object> {
+    // ── pdf_manipulator patch: an ordinary parse notes nothing, by its type ──
+    parse_object_with::<crate::host::file_facts::Silent>(input)
+}
+
+/// [`parse_object`] that tells `N` how the hex strings it reads are written.
+pub(crate) fn parse_object_with<N: crate::host::file_facts::Lexical>(input: &[u8]) -> IResult<&[u8], Object> {
+    // ── end pdf_manipulator patch ──
     let (input, tok) = token(input)?;
 
     match tok {
@@ -200,6 +207,9 @@ pub fn parse_object(input: &[u8]) -> IResult<&[u8], Object> {
         },
 
         Token::HexString(hex_bytes) => {
+            // ── pdf_manipulator patch: how a hex string is written is a fact its bytes no longer say ──
+            N::hex(hex_bytes);
+            // ── end pdf_manipulator patch ──
             // Decode hex string to bytes
             match decode_hex(hex_bytes) {
                 Ok(decoded) => Ok((input, Object::String(decoded))),
@@ -212,11 +222,15 @@ pub fn parse_object(input: &[u8]) -> IResult<&[u8], Object> {
 
         Token::Name(name) => Ok((input, Object::Name(name))),
 
-        Token::ArrayStart => parse_array(input),
+        // ── pdf_manipulator patch: an ordinary parse notes nothing, by its type ──
+        Token::ArrayStart => parse_array::<N>(input),
+        // ── end pdf_manipulator patch ──
 
         Token::DictStart => {
             // Parse dictionary, then check if it's followed by a stream
-            let (remaining, dict_obj) = parse_dictionary(input)?;
+            // ── pdf_manipulator patch: an ordinary parse notes nothing, by its type ──
+            let (remaining, dict_obj) = parse_dictionary_with::<N>(input)?;
+            // ── end pdf_manipulator patch ──
 
             // Check if next token is 'stream' keyword
             if let Ok((stream_input, Token::StreamStart)) = token(remaining) {
@@ -419,7 +433,9 @@ fn find_endstream(input: &[u8]) -> Option<usize> {
 /// Returns `Err` if:
 /// - Array is not properly closed with `]`
 /// - Array contains malformed objects
-fn parse_array(input: &[u8]) -> IResult<&[u8], Object> {
+// ── pdf_manipulator patch: an ordinary parse notes nothing, by its type ──
+fn parse_array<N: crate::host::file_facts::Lexical>(input: &[u8]) -> IResult<&[u8], Object> {
+// ── end pdf_manipulator patch ──
     let mut objects = Vec::new();
     let mut remaining = input;
 
@@ -436,7 +452,9 @@ fn parse_array(input: &[u8]) -> IResult<&[u8], Object> {
 
                 // Otherwise, we need to parse this as an object
                 // Put the token back by re-parsing from remaining
-                match parse_object(remaining) {
+                // ── pdf_manipulator patch: an ordinary parse notes nothing, by its type ──
+                match parse_object_with::<N>(remaining) {
+                // ── end pdf_manipulator patch ──
                     Ok((inp, obj)) => {
                         objects.push(obj);
                         remaining = inp;
@@ -484,6 +502,13 @@ fn parse_array(input: &[u8]) -> IResult<&[u8], Object> {
 // ── pdf_manipulator patch: the file-level scans read a dictionary without its stream ──
 pub(crate) fn parse_dictionary(input: &[u8]) -> IResult<&[u8], Object> {
 // ── end pdf_manipulator patch ──
+    // ── pdf_manipulator patch: an ordinary parse notes nothing, by its type ──
+    parse_dictionary_with::<crate::host::file_facts::Silent>(input)
+}
+
+/// [`parse_dictionary`] that tells `N` how the hex strings it reads are written.
+pub(crate) fn parse_dictionary_with<N: crate::host::file_facts::Lexical>(input: &[u8]) -> IResult<&[u8], Object> {
+    // ── end pdf_manipulator patch ──
     let mut dict = HashMap::new();
     let mut remaining = input;
 
@@ -503,7 +528,9 @@ pub(crate) fn parse_dictionary(input: &[u8]) -> IResult<&[u8], Object> {
                     Token::Name(key) => {
                         // Parse the value; fall back to lenient token for bare words
                         // (e.g. `OBJR` without a `/` prefix in malformed PDFs)
-                        let value_result = parse_object(inp).or_else(|_| {
+                        // ── pdf_manipulator patch: an ordinary parse notes nothing, by its type ──
+                        let value_result = parse_object_with::<N>(inp).or_else(|_| {
+                        // ── end pdf_manipulator patch ──
                             token_lenient(inp).and_then(|(inp2, tok)| {
                                 if let Token::Name(name) = tok {
                                     Ok((inp2, Object::Name(name)))
@@ -580,14 +607,6 @@ pub fn decode_hex(hex_bytes: &[u8]) -> Result<Vec<u8>> {
         .copied()
         .collect();
 
-    // ── pdf_manipulator patch: how a hex string is written is a fact its bytes no longer say ──
-    if hex_str.len() % 2 == 1 {
-        crate::host::file_facts::note(crate::host::file_facts::HEX_ODD);
-    }
-    if !hex_str.iter().all(u8::is_ascii_hexdigit) {
-        crate::host::file_facts::note(crate::host::file_facts::HEX_BAD);
-    }
-    // ── end pdf_manipulator patch ──
     // Handle empty hex string
     if hex_str.is_empty() {
         return Ok(Vec::new());

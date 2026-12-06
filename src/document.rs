@@ -3226,7 +3226,7 @@ impl PdfDocument {
     /// Load an uncompressed object (Type 1 xref entry).
     fn load_uncompressed_object(&self, obj_ref: ObjectRef, offset: u64) -> Result<Object> {
         // ── pdf_manipulator patch: a load may carry the facts of the object's bytes out ──
-        self.load_uncompressed_object_impl(obj_ref, offset, false, None)
+        self.load_uncompressed_object_impl::<crate::host::file_facts::Silent>(obj_ref, offset, false, None)
         // ── end pdf_manipulator patch ──
     }
 
@@ -3248,7 +3248,7 @@ impl PdfDocument {
         let _load_guard = self.load_lock.lock_or_recover();
         RECURSION_DEPTH.with(|d| *d.borrow_mut() += 1);
         let mut facts = crate::host::file_facts::ObjectFacts::default();
-        let object = self.load_uncompressed_object_impl(obj_ref, entry.offset, false, Some(&mut facts));
+        let object = self.load_uncompressed_object_impl::<crate::host::file_facts::Recording>(obj_ref, entry.offset, false, Some(&mut facts));
         RECURSION_DEPTH.with(|d| *d.borrow_mut() -= 1);
         Some((object.ok()?, facts))
     }
@@ -3778,7 +3778,7 @@ impl PdfDocument {
 
     /// Implementation with recursion guard to prevent infinite loops.
     // ── pdf_manipulator patch: a load may carry the facts of the object's bytes out ──
-    fn load_uncompressed_object_impl(
+    fn load_uncompressed_object_impl<N: crate::host::file_facts::Lexical>(
         &self,
         obj_ref: ObjectRef,
         offset: u64,
@@ -3863,7 +3863,7 @@ impl PdfDocument {
                             offset
                         );
                         // ── pdf_manipulator patch: a load may carry the facts of the object's bytes out ──
-                        return self.load_uncompressed_object_impl(obj_ref, corrected_offset, true, facts);
+                        return self.load_uncompressed_object_impl::<N>(obj_ref, corrected_offset, true, facts);
                         // ── end pdf_manipulator patch ──
                     }
                 }
@@ -3898,7 +3898,7 @@ impl PdfDocument {
                         scan_offset
                     );
                     // ── pdf_manipulator patch: a load may carry the facts of the object's bytes out ──
-                    return self.load_uncompressed_object_impl(obj_ref, scan_offset, true, facts);
+                    return self.load_uncompressed_object_impl::<N>(obj_ref, scan_offset, true, facts);
                     // ── end pdf_manipulator patch ──
                 }
             }
@@ -3968,7 +3968,7 @@ impl PdfDocument {
         // The body ends at `endobj`, or, for a stream, at the end of the line
         // after the `stream` keyword: the data is never read here, only
         // located. There is no size limit; an object is as large as it is.
-        if let Some(facts) = facts.as_deref_mut() {
+        if let Some(facts) = facts.as_deref_mut().filter(|_| N::ON) {
             // An offset the table gives a line end early still finds the object.
             let skip = window.buf.iter().take_while(|b| b.is_ascii_whitespace()).count();
             let (spacing, no_eol) = crate::host::file_facts::header_facts(&window.buf[skip..]);
@@ -4000,7 +4000,7 @@ impl PdfDocument {
                 obj_ref.gen,
                 data.len()
             );
-            match parse_object(data) {
+            match crate::parser::parse_object_with::<N>(data) {
                 Ok((_, parsed_obj)) => parsed_obj,
                 Err(e) => {
                     let error_kind = match &e {
@@ -4026,7 +4026,7 @@ impl PdfDocument {
 
         let mut obj = match end {
             Some(BodyEnd::EndObj(at)) => {
-                if let Some(facts) = facts.as_deref_mut() {
+                if let Some(facts) = facts.as_deref_mut().filter(|_| N::ON) {
                     // The bytes after `endobj` are read so that its end can be told.
                     let _ = window.ensure(at + 8);
                     let file_ends = window.buf.len() < at + 8;
@@ -4037,7 +4037,7 @@ impl PdfDocument {
                 parse_or_null(&window.buf[content_start..at])
             },
             Some(BodyEnd::Stream(keyword)) => {
-                self.load_stream_object(obj_ref, offset, &mut window, content_start, keyword, facts.as_deref_mut())?
+                self.load_stream_object::<N>(obj_ref, offset, &mut window, content_start, keyword, facts.as_deref_mut())?
             },
             None => {
                 let msg = format!(
@@ -4084,7 +4084,7 @@ impl PdfDocument {
 
         // Cache the object
         // ── pdf_manipulator patch: a load that asks for facts reads past the cache ──
-        if facts.is_none() {
+        if !N::ON {
             self.object_cache
                 .lock_or_recover()
                 .insert(obj_ref, obj.clone());
@@ -4101,7 +4101,7 @@ impl PdfDocument {
     /// follows the data it names; otherwise (or when it is missing or cannot be
     /// resolved) the data ends at the first `endstream` of the source, found by
     /// a windowed scan, less the end of line before it.
-    fn load_stream_object(
+    fn load_stream_object<N: crate::host::file_facts::Lexical>(
         &self,
         obj_ref: ObjectRef,
         offset: u64,
@@ -4123,7 +4123,7 @@ impl PdfDocument {
             );
         };
 
-        let mut dict = match parse_object(&window.buf[content_start..keyword]) {
+        let mut dict = match crate::parser::parse_object_with::<N>(&window.buf[content_start..keyword]) {
             Ok((rest, Object::Dictionary(d))) if rest.iter().all(|&b| is_space(b)) => d,
             _ => {
                 log::warn!(
@@ -4161,7 +4161,7 @@ impl PdfDocument {
         };
         let start = window.offset_of(after + eol);
         let mut stream_facts = crate::host::file_facts::StreamFacts {
-            bad_stream_end: !(tail.starts_with(b"\r\n") || tail.starts_with(b"\n")),
+            bad_stream_end: N::ON && !(tail.starts_with(b"\r\n") || tail.starts_with(b"\n")),
             ..Default::default()
         };
 
@@ -4232,7 +4232,7 @@ impl PdfDocument {
             },
         };
 
-        if let Some(facts) = facts.as_deref_mut() {
+        if let Some(facts) = facts.as_deref_mut().filter(|_| N::ON) {
             let mut tail = [0u8; 96];
             let n = self.source.read_at(start.saturating_add(len), &mut tail).unwrap_or(0);
             let mut last = [0u8; 1];
@@ -20487,6 +20487,15 @@ impl PdfDocument {
         &self,
         page_index: usize,
     ) -> Result<crate::host::content::Operators<crate::host::content::PartsReader>> {
+        self.page_operators_as::<crate::host::file_facts::Silent>(page_index)
+    }
+
+    /// [`page_operators`](Self::page_operators) whose lexer tells `N` what the
+    /// values it reads break.
+    pub fn page_operators_as<N: crate::host::file_facts::Lexical>(
+        &self,
+        page_index: usize,
+    ) -> Result<crate::host::content::Operators<crate::host::content::PartsReader, N>> {
         use crate::host::content::{Mode, Operators, PartsReader};
         use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -20541,7 +20550,7 @@ impl PdfDocument {
                 }
             },
         };
-        Ok(Operators::new(source, Mode::Full).with_parts_counter(unreadable))
+        Ok(Operators::of(source, Mode::Full).with_parts_counter(unreadable))
     }
 
     /// The operators of the content of stream object `r`: a Form XObject, a
@@ -20552,6 +20561,15 @@ impl PdfDocument {
         &self,
         r: ObjectRef,
     ) -> Result<crate::host::content::Operators<Box<dyn std::io::Read>>> {
+        self.form_operators_as::<crate::host::file_facts::Silent>(r)
+    }
+
+    /// [`form_operators`](Self::form_operators) whose lexer tells `N` what the
+    /// values it reads break.
+    pub fn form_operators_as<N: crate::host::file_facts::Lexical>(
+        &self,
+        r: ObjectRef,
+    ) -> Result<crate::host::content::Operators<Box<dyn std::io::Read>, N>> {
         use crate::host::content::parts::{decoded_reader, SharedBytes, Tee};
         use crate::host::content::{Mode, Operators};
 
@@ -20564,7 +20582,7 @@ impl PdfDocument {
                 Box::new(Tee::new(decoded, Arc::clone(&self.content_cache), r))
             },
         };
-        Ok(Operators::new(source, Mode::Full))
+        Ok(Operators::of(source, Mode::Full))
     }
 
     /// The text operators of page `page_index` as a source text extraction

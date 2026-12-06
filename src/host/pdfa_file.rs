@@ -44,15 +44,15 @@ pub(crate) fn lexical_issues(bits: u8, place: &str) -> Vec<FileIssue> {
 }
 
 /// Whether a full rewrite of the file writes clean what the issue names: the
-/// header, the table, the spacing and line ends, a string of an object, and a
-/// colorant name, which the save writes as the UTF-8 of the characters it read
-/// (each byte of the name as the character of that code). A version of PDF 2
-/// or later, a stream's external file, a content stream, a number, a string or
-/// a name above its limit are values, which no rewrite changes.
+/// header, the table, the spacing and line ends and a string of an object. A
+/// version of PDF 2 or later, a stream's external file, a content stream, a
+/// number, a string or a name above its limit are values, which no rewrite
+/// changes; a colorant name that is no UTF-8 is one too, since a save can only
+/// write it as other bytes, and a printer matches the name by its bytes.
 pub(crate) fn rewrite_clears(clause: &str, message: &str) -> bool {
     match clause {
         "6.1.2" => !message.contains("PDF 2"),
-        "6.1.4" | "6.1.8" | "6.1.9" => true,
+        "6.1.4" | "6.1.9" => true,
         "6.1.7.1" => !message.contains("stream dictionary"),
         "6.1.6" => message.ends_with("an object"),
         _ => false,
@@ -219,7 +219,7 @@ pub(crate) fn findings(document: &mut PdfDocument, cancel: &CancelCheck) -> Resu
             continue;
         };
         let reference = ObjectRef::new(id, generation);
-        file_facts::start();
+        file_facts::take();
         let loaded = match document.object_facts(reference) {
             Some((object, facts)) => Some((object, Some(facts))),
             None if document.in_object_stream(id) => document.load_object(reference).ok().map(|object| (object, None)),
@@ -227,7 +227,7 @@ pub(crate) fn findings(document: &mut PdfDocument, cancel: &CancelCheck) -> Resu
         };
         // How a hex string was written is lost to the parsed object; the size
         // of a number, a string or a name is not, and `value_issues` reads it.
-        found.extend(lexical_issues(file_facts::stop() & (file_facts::HEX_ODD | file_facts::HEX_BAD), "an object"));
+        found.extend(lexical_issues(file_facts::take() & (file_facts::HEX_ODD | file_facts::HEX_BAD), "an object"));
         let Some((object, facts)) = loaded else {
             continue;
         };

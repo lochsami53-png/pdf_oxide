@@ -479,7 +479,11 @@ impl Walk<'_> {
 
     /// 6.1.8: a colorant name is a valid UTF-8 string once its `#` escapes
     /// are decoded. The parser keeps each decoded byte as the character of that
-    /// code, so the name's bytes are its characters.
+    /// code, so the name's bytes are its characters; it cannot tell an escaped
+    /// byte of U+0080 to U+00FF from the same character written raw, and a raw
+    /// byte that is no UTF-8 reaches it as an empty name. The check flags the
+    /// first case only, and a raw UTF-8 character of that range is flagged
+    /// wrongly.
     fn colorant_name(&mut self, name: &str, space: &str) {
         let bytes: Option<Vec<u8>> = name.chars().map(|c| u8::try_from(u32::from(c)).ok()).collect();
         if bytes.is_none_or(|b| std::str::from_utf8(&b).is_err()) {
