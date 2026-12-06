@@ -384,6 +384,7 @@ pub fn validate_colors_cancellable(
             IssueKind::Image => ErrorCode::InvalidImageColorSpace,
             IssueKind::PostScript => ErrorCode::PostScriptNotAllowed,
             IssueKind::Reference => ErrorCode::ReferenceXObjectNotAllowed,
+            IssueKind::Font => ErrorCode::InvalidFont,
         };
         result.add_error(ComplianceError::new(code, issue.message).with_clause(issue.clause));
     }
@@ -583,6 +584,19 @@ pub fn validate_embedded_files(
     level: PdfALevel,
     result: &mut ValidationResult,
 ) -> Result<()> {
+    // ── pdf_manipulator patch: the cancellable twin does the work ──
+    validate_embedded_files_cancellable(document, level, result, &crate::cancel::CancelCheck::none())
+}
+
+/// [`validate_embedded_files`] that stops with the cancelled error once
+/// `cancel` reports cancelled.
+pub fn validate_embedded_files_cancellable(
+    document: &mut PdfDocument,
+    level: PdfALevel,
+    result: &mut ValidationResult,
+    cancel: &crate::cancel::CancelCheck,
+) -> Result<()> {
+    // ── end pdf_manipulator patch ──
     let catalog_dict = match get_catalog_dict(document)? {
         Some(d) => d,
         None => return Ok(()),
@@ -609,43 +623,16 @@ pub fn validate_embedded_files(
                 )
                 .with_clause("6.9"),
             );
-        } else {
-            // For PDF/A-3, validate that each embedded file has AFRelationship
-            if let Some(names) = catalog_dict.get("Names") {
-                let resolved_names = document.resolve_references(names, 1)?;
-                if let Object::Dictionary(names_dict) = resolved_names {
-                    if let Some(ef) = names_dict.get("EmbeddedFiles") {
-                        let resolved_ef = document.resolve_references(ef, 1)?;
-                        if let Object::Dictionary(ef_dict) = resolved_ef {
-                            if let Some(Object::Array(names_arr)) = ef_dict.get("Names") {
-                                // Names array: [name1, filespec1, name2, filespec2, ...]
-                                for (idx, item) in names_arr.iter().enumerate() {
-                                    if idx % 2 == 1 {
-                                        // This is a filespec
-                                        let resolved_fs = document.resolve_references(item, 1)?;
-                                        if let Object::Dictionary(fs_dict) = resolved_fs {
-                                            if !fs_dict.contains_key("AFRelationship") {
-                                                result.add_error(
-                                                    ComplianceError::new(
-                                                        ErrorCode::EmbeddedFileNotAllowed,
-                                                        format!(
-                                                            "Embedded file at index {} missing required AFRelationship",
-                                                            idx / 2
-                                                        ),
-                                                    )
-                                                    .with_clause("6.8"),
-                                                );
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
         }
     }
+
+    // ── pdf_manipulator patch: the rules of 6.8 read every embedded file, as the profile does ──
+    if level.allows_embedded_files() {
+        for finding in crate::host::pdfa_files::findings(document, cancel)? {
+            result.add_error(ComplianceError::new(ErrorCode::MissingAfRelationship, finding.message).with_clause("6.8"));
+        }
+    }
+    // ── end pdf_manipulator patch ──
 
     Ok(())
 }

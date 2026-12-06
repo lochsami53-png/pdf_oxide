@@ -216,6 +216,8 @@ pub enum ActionType {
     RewrotePdfaIdentification,
     /// Removed or reset what a graphics rule of PDF/A forbids in a dictionary.
     FixedGraphics,
+    /// Completed the file specification or the association of an embedded file.
+    FixedEmbeddedFile,
     // ── end pdf_manipulator patch ──
     /// Added document language.
     AddedLanguage,
@@ -548,7 +550,14 @@ impl PdfAConverter {
                 Self::record(outcome, ErrorCode::InvalidForm, result);
             },
             ErrorCode::InvalidGraphics => {
-                self.fix_graphics(editor, result)?;
+                self.fix_graphics(editor, result, crate::host::pdfa_graphics::IssueKind::Graphics, ErrorCode::InvalidGraphics)?;
+            },
+            ErrorCode::MissingAfRelationship => {
+                let outcome = crate::host::pdfa_fixes::fix_embedded_files(editor, &self.cancel)?;
+                Self::record(outcome, ErrorCode::MissingAfRelationship, result);
+            },
+            ErrorCode::InvalidFont => {
+                self.fix_graphics(editor, result, crate::host::pdfa_graphics::IssueKind::Font, ErrorCode::InvalidFont)?;
             },
             // ── end pdf_manipulator patch ──
             // Errors that cannot be automatically fixed
@@ -564,7 +573,8 @@ impl PdfAConverter {
             | ErrorCode::MultimediaNotAllowed
             | ErrorCode::ExternalContentNotAllowed
             | ErrorCode::LaunchActionNotAllowed
-            | ErrorCode::MissingAfRelationship
+            // ── pdf_manipulator patch: MissingAfRelationship has a fix of its own, above ──
+            // ── end pdf_manipulator patch ──
             | ErrorCode::PostScriptNotAllowed
             | ErrorCode::ReferenceXObjectNotAllowed
             | ErrorCode::OptionalContentIssue
@@ -1551,23 +1561,29 @@ impl PdfAConverter {
     // ── end pdf_manipulator patch ──
 
     // ── pdf_manipulator patch: what graphics rules forbid in a dictionary is removed or reset ──
-    /// Applies the fixes of the graphics rules (`host::pdfa_graphics`): the
-    /// keys PDF/A forbids in a graphics state, a halftone, an image or a form
-    /// are removed, an intent that is none is reset. A rule broken in a content
-    /// stream or in the data of an image has no fix, so it is an error and the
-    /// file is not marked.
-    fn fix_graphics(&self, editor: &mut DocumentEditor, result: &mut ConversionResult) -> Result<()> {
-        use crate::host::pdfa_graphics::{apply, check, IssueKind};
+    /// Applies the fixes of the graphics and font rules (`host::pdfa_graphics`)
+    /// of one kind: the keys PDF/A forbids in a graphics state, a halftone, an
+    /// image, a form or a font descriptor are removed, an intent that is none
+    /// is reset, a CIDToGIDMap that is missing is written. A rule broken in a
+    /// content stream, a glyph or the data of an image has no fix, so it is an
+    /// error and the file is not marked.
+    fn fix_graphics(
+        &self,
+        editor: &mut DocumentEditor,
+        result: &mut ConversionResult,
+        kind: crate::host::pdfa_graphics::IssueKind,
+        code: ErrorCode,
+    ) -> Result<()> {
+        use crate::host::pdfa_graphics::{apply, check};
         for issue in check(editor.source_mut(), &self.cancel)? {
-            if issue.kind != IssueKind::Graphics {
+            if issue.kind != kind {
                 continue;
             }
             match &issue.patch {
                 Some(patch) if apply(editor, patch) => result.add_action(
-                    ConversionAction::new(ActionType::FixedGraphics, issue.message.clone())
-                        .with_fixed_error(ErrorCode::InvalidGraphics),
+                    ConversionAction::new(ActionType::FixedGraphics, issue.message.clone()).with_fixed_error(code),
                 ),
-                _ => result.add_error(ConversionError::new(ErrorCode::InvalidGraphics, issue.message)),
+                _ => result.add_error(ConversionError::new(code, issue.message)),
             }
         }
         Ok(())

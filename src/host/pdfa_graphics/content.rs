@@ -49,6 +49,8 @@ struct GState {
     fill_overprint: bool,
     stroke_overprint: bool,
     overprint_mode: i64,
+    /// The font the text is shown with, when the glyph rules read it.
+    font: Option<std::rc::Rc<super::glyphs::FontModel>>,
 }
 
 /// Walks every page of the document.
@@ -124,7 +126,7 @@ impl Walk<'_> {
     /// The dictionary rules of what the resources hold: graphics states,
     /// colour spaces and XObjects.
     fn resource_dictionaries(&mut self, resources: &Node) {
-        for (category, kind) in [("ExtGState", 0), ("ColorSpace", 1), ("XObject", 2)] {
+        for (category, kind) in [("ExtGState", 0), ("ColorSpace", 1), ("XObject", 2), ("Font", 3)] {
             let Some(table) = self.entry(resources, category) else {
                 continue;
             };
@@ -144,6 +146,7 @@ impl Walk<'_> {
                     1 => {
                         self.colour_space(&entry, resources, 0);
                     },
+                    3 => self.font_dictionary(&entry),
                     _ => match Self::name_of(&entry, "Subtype").as_deref() {
                         Some("Image") => self.check_image(&entry),
                         _ => self.form_dictionary(&entry),
@@ -245,12 +248,23 @@ impl Walk<'_> {
                     self.paint(ctx, &state, true, true)
                 },
                 Operator::Tr { render } => state.render = render,
-                Operator::Tj { .. } | Operator::TJ { .. } | Operator::Quote { .. } | Operator::DoubleQuote { .. } => {
-                    let fill = matches!(state.render, 0 | 2 | 4 | 6);
-                    let stroke = matches!(state.render, 1 | 2 | 5 | 6);
-                    self.paint(ctx, &state, fill, stroke);
+                Operator::Tj { text } | Operator::Quote { text } | Operator::DoubleQuote { text, .. } => {
+                    self.text(ctx, &state, &[&text]);
                 },
-                Operator::Tf { font, .. } => self.font(ctx, &font)?,
+                Operator::TJ { array } => {
+                    let strings: Vec<&Vec<u8>> = array
+                        .iter()
+                        .filter_map(|element| match element {
+                            crate::content::operators::TextElement::String(text) => Some(text),
+                            _ => None,
+                        })
+                        .collect();
+                    self.text(ctx, &state, &strings);
+                },
+                Operator::Tf { font, .. } => {
+                    self.font(ctx, &font)?;
+                    state.font = self.lookup(ctx, "Font", &font).and_then(|node| self.font_model(&node));
+                },
                 Operator::SetRenderingIntent { intent } => {
                     if !INTENTS.contains(&intent.as_str()) {
                         self.raise(IssueKind::Graphics, "6.2.6", format!("A ri operator sets the rendering intent {intent}"), None);
@@ -324,6 +338,18 @@ impl Walk<'_> {
         }
         let space = Node { object: Object::Name(name.to_string()), at: Loc::default() };
         self.colour_space(&space, &ctx.resources, 0)
+    }
+
+    /// A text-showing operator: it paints, and shows the glyphs of its strings.
+    fn text<T: AsRef<[u8]>>(&mut self, ctx: &Ctx, state: &GState, strings: &[T]) {
+        let fill = matches!(state.render, 0 | 2 | 4 | 6);
+        let stroke = matches!(state.render, 1 | 2 | 5 | 6);
+        self.paint(ctx, state, fill, stroke);
+        if let Some(model) = state.font.clone() {
+            for text in strings {
+                self.show_text(&model, text.as_ref(), state.render);
+            }
+        }
     }
 
     /// A painting operator: the default colour space is used when no colour was set.

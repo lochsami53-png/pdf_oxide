@@ -441,3 +441,89 @@ pub(crate) fn fix_form(editor: &mut DocumentEditor) -> Outcome {
     }
     outcome
 }
+
+// ── 6.8: embedded files ──
+
+/// Completes what the embedded files of the document lack (6.8): a MIME type of
+/// `application/octet-stream` when the file has none, the `UF` key from `F` (or
+/// `F` from `UF`), an `AFRelationship` of `Unspecified`, and an entry in the
+/// catalog's `AF` array. Each is the neutral value the standard names; a file
+/// specification written inside another object cannot be changed and is refused.
+pub(crate) fn fix_embedded_files(editor: &mut DocumentEditor, cancel: &CancelCheck) -> Result<Outcome> {
+    use crate::host::pdfa_files::{findings, Problem};
+    use crate::host::pdfa_graphics::{apply, Edit, Loc, Patch};
+
+    let mut outcome = Outcome::default();
+    let mut associate: Vec<ObjectRef> = Vec::new();
+    let found = findings(editor.source_mut(), cancel)?;
+    for finding in found {
+        let done = |what: &str| (ActionType::FixedEmbeddedFile, what.to_string());
+        let Some(spec) = finding.spec else {
+            outcome.refused.push(format!("{}, and the file specification is written inside another object, so it cannot be changed", finding.message));
+            continue;
+        };
+        match finding.problem {
+            Problem::MimeType => match finding.stream {
+                Some(stream) => {
+                    let patch = Patch {
+                        at: Loc { root: Some(stream), path: Vec::new() },
+                        edits: vec![Edit::Set("Subtype", Object::Name("application/octet-stream".to_string()))],
+                    };
+                    if apply(editor, &patch) {
+                        outcome.done.push(done("Gave an embedded file the MIME type application/octet-stream"));
+                    } else {
+                        outcome.refused.push(finding.message);
+                    }
+                },
+                None => outcome.refused.push(format!("{}, and the stream is written inside another object, so it cannot be changed", finding.message)),
+            },
+            Problem::FileNames => {
+                let Some(mut dictionary) = current_dictionary(editor, &Object::Reference(spec)) else {
+                    outcome.refused.push(finding.message);
+                    continue;
+                };
+                let name = dictionary.get("F").or_else(|| dictionary.get("UF")).cloned();
+                match name {
+                    Some(name) => {
+                        dictionary.entry("F".to_string()).or_insert_with(|| name.clone());
+                        dictionary.entry("UF".to_string()).or_insert(name);
+                        editor.insert_modified(spec.id, Object::Dictionary(dictionary));
+                        outcome.done.push(done("Gave a file specification the F and UF keys of one name"));
+                    },
+                    None => outcome.refused.push(format!("{}, and it has no name to copy", finding.message)),
+                }
+            },
+            Problem::Relationship => {
+                let patch = Patch {
+                    at: Loc { root: Some(spec), path: Vec::new() },
+                    edits: vec![Edit::Set("AFRelationship", Object::Name("Unspecified".to_string()))],
+                };
+                if apply(editor, &patch) {
+                    outcome.done.push(done("Gave a file specification the AFRelationship Unspecified"));
+                } else {
+                    outcome.refused.push(finding.message);
+                }
+            },
+            Problem::Association => associate.push(spec),
+        }
+    }
+    if !associate.is_empty() {
+        let Some((catalog_ref, mut catalog)) = catalog(editor) else {
+            outcome.refused.push("The catalog cannot be read, so embedded files cannot be associated".to_string());
+            return Ok(outcome);
+        };
+        let mut list = match catalog.get("AF").and_then(|af| current(editor, af)) {
+            Some(Object::Array(items)) => items,
+            _ => Vec::new(),
+        };
+        for spec in associate {
+            if !list.contains(&Object::Reference(spec)) {
+                list.push(Object::Reference(spec));
+            }
+            outcome.done.push((ActionType::FixedEmbeddedFile, "Listed an embedded file in the AF array of the catalog".to_string()));
+        }
+        catalog.insert("AF".to_string(), Object::Array(list));
+        editor.insert_modified(catalog_ref.id, Object::Dictionary(catalog));
+    }
+    Ok(outcome)
+}

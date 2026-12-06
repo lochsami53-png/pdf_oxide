@@ -50,13 +50,14 @@ fn a_conversion_that_cannot_embed_a_font_stages_no_identification() {
     }
 }
 
-/// A file whose embedded file has no relationship to the document is not
-/// marked at level 3, which allows embedded files but asks for the
-/// relationship: the conversion cannot add it, so it stages neither the
-/// identification nor the output intent. No Dart read reports the staged
+/// A file whose embedded file has no relationship to the document is marked
+/// at level 3, which allows embedded files but asks for the relationship and
+/// for the file to be listed in an `AF` array: the conversion stages the
+/// relationship `Unspecified` and the catalog's `AF` entry, then the
+/// identification and the output intent. No Dart read reports the staged
 /// catalog.
 #[test]
-fn an_embedded_file_without_a_relationship_leaves_a3_unmarked() {
+fn an_embedded_file_without_a_relationship_gets_one_and_a3_is_marked() {
     let file = pdf_from_objects(&[
         b"1 0 obj\n<< /Type /Catalog /Pages 2 0 R \
           /Names << /EmbeddedFiles << /Names [(notes.txt) 5 0 R] >> >> >>\nendobj\n"
@@ -72,12 +73,18 @@ fn an_embedded_file_without_a_relationship_leaves_a3_unmarked() {
     let mut editor = open_editor_from_bytes(&file, "pdfa_claim_attachment");
     edit_convert_to_pdf_a(&mut editor, 3, &CancelCheck::none()).unwrap();
     match editor.get_modified(1) {
-        None => {},
         Some(Object::Dictionary(catalog)) => {
-            assert!(!catalog.contains_key("Metadata"), "no XMP packet is staged");
-            assert!(!catalog.contains_key("OutputIntents"), "no output intent is staged");
+            assert!(catalog.contains_key("Metadata"), "the XMP packet is staged");
+            assert!(catalog.contains_key("OutputIntents"), "the output intent is staged");
+            assert!(catalog.contains_key("AF"), "the file is listed in the catalog's AF array");
         },
-        Some(other) => panic!("the catalog is not a dictionary: {other:?}"),
+        other => panic!("the catalog is not staged as a dictionary: {other:?}"),
+    }
+    match editor.get_modified(5) {
+        Some(Object::Dictionary(spec)) => {
+            assert_eq!(spec.get("AFRelationship"), Some(&Object::Name("Unspecified".to_string())));
+        },
+        other => panic!("the file specification is not staged as a dictionary: {other:?}"),
     }
 }
 

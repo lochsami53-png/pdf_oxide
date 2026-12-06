@@ -123,7 +123,9 @@ impl PdfAValidator {
         run_validator!(validators::validate_transparency);
         run_validator!(validators::validate_structure);
         run_validator!(validators::validate_javascript);
-        run_validator!(validators::validate_embedded_files);
+        run_validator!(|d: &mut PdfDocument, l, r: &mut ValidationResult| {
+            validators::validate_embedded_files_cancellable(d, l, r, cancel)
+        });
 
         // Last validator doesn't need early return check
         cancel.check()?;

@@ -294,6 +294,9 @@ pub enum ErrorCode {
     /// A graphics rule is broken: an undefined operator, a graphics state, a
     /// halftone, an image or a form PDF/A does not allow
     InvalidGraphics,
+    /// A font rule is broken: a CMap, a CIDFont, an encoding, a glyph or a
+    /// width PDF/A does not allow
+    InvalidFont,
     // ── end pdf_manipulator patch ──
 
     // Font errors
@@ -390,6 +393,7 @@ impl fmt::Display for ErrorCode {
             ErrorCode::InvalidXmpProperty => "XMP-007",
             ErrorCode::InvalidForm => "FORM-001",
             ErrorCode::InvalidGraphics => "GFX-001",
+            ErrorCode::InvalidFont => "FONT-005",
             // ── end pdf_manipulator patch ──
             ErrorCode::FontNotEmbedded => "FONT-001",
             ErrorCode::FontMissingTables => "FONT-002",

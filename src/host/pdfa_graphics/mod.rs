@@ -1,6 +1,7 @@
-//! The PDF/A-2 and PDF/A-3 rules for graphics (6.2, but fonts): output intents,
-//! ICC profiles, device and special colour spaces, extended graphics states,
-//! halftones, rendering intents, images, forms and transparency.
+//! The PDF/A-2 and PDF/A-3 rules for graphics (6.2): output intents, ICC
+//! profiles, device and special colour spaces, extended graphics states,
+//! halftones, rendering intents, images, forms, transparency and the fonts
+//! beyond their embedding.
 //!
 //! One walk serves every rule. It visits each page and what the page draws
 //! with, each with the resources it is drawn with: the page content, the form
@@ -16,6 +17,8 @@
 
 mod content;
 mod dicts;
+mod fonts;
+mod glyphs;
 mod icc;
 mod jpx;
 
@@ -45,6 +48,8 @@ pub(crate) enum IssueKind {
     PostScript,
     /// A reference XObject.
     Reference,
+    /// A font dictionary, its CMap, its glyphs or its metrics PDF/A does not allow.
+    Font,
 }
 
 /// A step from an object to one of its parts.
@@ -123,6 +128,11 @@ pub(super) struct Walk<'a> {
     pub separations: HashMap<String, Vec<(Object, Object)>>,
     /// Whether the page being walked draws anything transparent.
     pub transparent: bool,
+    /// The glyph models of the fonts selected so far, by object number, oldest
+    /// first, and the bytes of the programs they hold.
+    pub models: HashMap<u32, std::rc::Rc<glyphs::FontModel>>,
+    pub model_order: std::collections::VecDeque<u32>,
+    pub model_bytes: usize,
 }
 
 impl<'a> Walk<'a> {
@@ -205,6 +215,9 @@ pub(crate) fn check(document: &mut PdfDocument, cancel: &CancelCheck) -> Result<
         seen: HashSet::new(),
         separations: HashMap::new(),
         transparent: false,
+        models: HashMap::new(),
+        model_order: std::collections::VecDeque::new(),
+        model_bytes: 0,
     };
     content::pages(&mut walk)?;
     Ok(walk.issues)
