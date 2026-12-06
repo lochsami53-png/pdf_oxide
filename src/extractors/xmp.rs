@@ -183,11 +183,16 @@ fn namespace_of<'a>(prefix: &str, own: &'a Scope, open: &'a [Scope]) -> Option<&
         .map(|(_, namespace)| namespace.as_str())
 }
 
-/// Whether `name` is the `namespaceURI` field of an extension schema.
+/// Whether `name` is the `namespaceURI` field of an extension schema or of
+/// one of its value types: either names a namespace the packet describes.
 fn is_extension_namespace_field(name: &str, own: &Scope, open: &[Scope]) -> bool {
+    use crate::host::xmp_schemas::{PDFA_SCHEMA_NAMESPACE, PDFA_TYPE_NAMESPACE};
     name.split_once(':').is_some_and(|(prefix, local)| {
         local == "namespaceURI"
-            && namespace_of(prefix, own, open) == Some(crate::host::xmp_schemas::PDFA_SCHEMA_NAMESPACE)
+            && matches!(
+                namespace_of(prefix, own, open),
+                Some(PDFA_SCHEMA_NAMESPACE | PDFA_TYPE_NAMESPACE)
+            )
     })
 }
 
@@ -229,6 +234,110 @@ fn note_namespaces(
                 metadata.extension_namespaces.insert(attribute.value.to_string());
             }
         }
+    }
+}
+
+/// Stores `text` as the value of the property `name`. The one place a
+/// property's qualified name picks its field, whether the packet writes the
+/// property as an element or as an attribute.
+fn assign_property(metadata: &mut XmpMetadata, name: &str, text: String) {
+    match name {
+        // Dublin Core
+        "dc:title" => {
+            if metadata.dc_title.is_none() {
+                metadata.dc_title = Some(text);
+            }
+        },
+        "dc:creator" => {
+            metadata.dc_creator.push(text);
+        },
+        "dc:description" => {
+            if metadata.dc_description.is_none() {
+                metadata.dc_description = Some(text);
+            }
+        },
+        "dc:subject" => {
+            metadata.dc_subject.push(text);
+        },
+        "dc:language" => metadata.dc_language = Some(text),
+        "dc:rights" => {
+            if metadata.dc_rights.is_none() {
+                metadata.dc_rights = Some(text);
+            }
+        },
+        "dc:format" => metadata.dc_format = Some(text),
+
+        // XMP Core
+        "xmp:CreatorTool" => metadata.xmp_creator_tool = Some(text),
+        "xmp:CreateDate" => metadata.xmp_create_date = Some(text),
+        "xmp:ModifyDate" => metadata.xmp_modify_date = Some(text),
+        "xmp:MetadataDate" => metadata.xmp_metadata_date = Some(text),
+
+        // PDF namespace
+        "pdf:Producer" => metadata.pdf_producer = Some(text),
+        "pdf:Keywords" => metadata.pdf_keywords = Some(text),
+        "pdf:PDFVersion" => metadata.pdf_version = Some(text),
+        "pdf:Trapped" => metadata.pdf_trapped = Some(text),
+
+        // XMP Rights
+        "xmpRights:UsageTerms" => {
+            if metadata.xmp_rights_usage_terms.is_none() {
+                metadata.xmp_rights_usage_terms = Some(text);
+            }
+        },
+        "xmpRights:Marked" => {
+            metadata.xmp_rights_marked = Some(text.to_lowercase() == "true");
+        },
+        "xmpRights:WebStatement" => metadata.xmp_rights_web_statement = Some(text),
+
+        // Store unknown properties
+        _ => {
+            metadata.custom.insert(name.to_string(), text);
+        },
+    }
+}
+
+/// Reads the attributes of `element` as properties when it is a resource: an
+/// `rdf:Description`, or a node with `rdf:parseType="Resource"`. Each is
+/// stored as the same property written as an element. The packet's own
+/// vocabulary (`xmlns`, `xml:`, RDF and the XMP wrapper) is not a property.
+fn read_attribute_properties(
+    element: &quick_xml::events::BytesStart,
+    name: &str,
+    own: &Scope,
+    open: &[Scope],
+    metadata: &mut XmpMetadata,
+) {
+    use crate::host::xmp_schemas::{RDF_NAMESPACE, WRAPPER_NAMESPACE};
+    let rdf_local = |qualified: &str| {
+        qualified.split_once(':').and_then(|(prefix, local)| {
+            (namespace_of(prefix, own, open) == Some(RDF_NAMESPACE)).then_some(local.to_string())
+        })
+    };
+    let is_resource = rdf_local(name).as_deref() == Some("Description")
+        || element
+            .attributes()
+            .flatten()
+            .any(|a| rdf_local(a.key.as_ref()).as_deref() == Some("parseType") && a.value == "Resource");
+    if !is_resource {
+        return;
+    }
+    for attribute in element.attributes().flatten() {
+        let key = attribute.key.as_ref();
+        let Some((prefix, _)) = key.split_once(':') else {
+            continue;
+        };
+        if prefix == "xmlns" || prefix == "xml" {
+            continue;
+        }
+        let namespace = namespace_of(prefix, own, open);
+        if namespace == Some(RDF_NAMESPACE) || namespace == Some(WRAPPER_NAMESPACE) {
+            continue;
+        }
+        let value = attribute
+            .unescape_value()
+            .map_or_else(|_| attribute.value.to_string(), |value| value.into_owned());
+        assign_property(metadata, key, value);
     }
 }
 // ── end pdf_manipulator patch ──
@@ -331,13 +440,16 @@ impl XmpExtractor {
                     }
                     let own = namespace_bindings(&e);
                     note_namespaces(&e, &name, &own, &scopes, metadata);
+                    read_attribute_properties(&e, &name, &own, &scopes, metadata);
                     scopes.push(own);
                     element_stack.push(name);
                 },
                 Ok(Event::Empty(e)) => {
                     // Empty elements don't have text content
                     let name = e.name().as_ref().to_string();
-                    note_namespaces(&e, &name, &namespace_bindings(&e), &scopes, metadata);
+                    let own = namespace_bindings(&e);
+                    note_namespaces(&e, &name, &own, &scopes, metadata);
+                    read_attribute_properties(&e, &name, &own, &scopes, metadata);
                 },
                 Ok(Event::Text(e)) => {
                     let text = e.xml11_content().trim().to_string();
@@ -360,63 +472,7 @@ impl XmpExtractor {
                         .cloned();
 
                     if let Some(prop) = property {
-                        // Map to appropriate field based on property element
-                        match prop.as_str() {
-                            // Dublin Core
-                            "dc:title" => {
-                                if metadata.dc_title.is_none() {
-                                    metadata.dc_title = Some(text);
-                                }
-                            },
-                            "dc:creator" => {
-                                metadata.dc_creator.push(text);
-                            },
-                            "dc:description" => {
-                                if metadata.dc_description.is_none() {
-                                    metadata.dc_description = Some(text);
-                                }
-                            },
-                            "dc:subject" => {
-                                metadata.dc_subject.push(text);
-                            },
-                            "dc:language" => metadata.dc_language = Some(text),
-                            "dc:rights" => {
-                                if metadata.dc_rights.is_none() {
-                                    metadata.dc_rights = Some(text);
-                                }
-                            },
-                            "dc:format" => metadata.dc_format = Some(text),
-
-                            // XMP Core
-                            "xmp:CreatorTool" => metadata.xmp_creator_tool = Some(text),
-                            "xmp:CreateDate" => metadata.xmp_create_date = Some(text),
-                            "xmp:ModifyDate" => metadata.xmp_modify_date = Some(text),
-                            "xmp:MetadataDate" => metadata.xmp_metadata_date = Some(text),
-
-                            // PDF namespace
-                            "pdf:Producer" => metadata.pdf_producer = Some(text),
-                            "pdf:Keywords" => metadata.pdf_keywords = Some(text),
-                            "pdf:PDFVersion" => metadata.pdf_version = Some(text),
-                            "pdf:Trapped" => metadata.pdf_trapped = Some(text),
-
-                            // XMP Rights
-                            "xmpRights:UsageTerms" => {
-                                if metadata.xmp_rights_usage_terms.is_none() {
-                                    metadata.xmp_rights_usage_terms = Some(text);
-                                }
-                            },
-                            "xmpRights:Marked" => {
-                                metadata.xmp_rights_marked = Some(text.to_lowercase() == "true");
-                            },
-                            "xmpRights:WebStatement" => {
-                                metadata.xmp_rights_web_statement = Some(text)
-                            },
-
-                            // Store unknown properties
-                            _ => {
-                                metadata.custom.insert(prop.clone(), text);
-                            },
-                        }
+                        assign_property(metadata, &prop, text);
                     }
                 },
                 Ok(Event::End(_)) => {

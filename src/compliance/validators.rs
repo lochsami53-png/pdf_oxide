@@ -353,6 +353,37 @@ fn font_program_fits(
 }
 // ── end pdf_manipulator patch ──
 
+// ── pdf_manipulator patch: a Default colour space covers its device colour space ──
+/// The device colour spaces a page's resources redefine with a Default colour
+/// space (`DefaultGray`, `DefaultRGB`, `DefaultCMYK`) in their `ColorSpace`
+/// dictionary. A device colour operator the page draws with one of these needs
+/// no output intent (ISO 19005-2, 6.2.4.3).
+#[derive(Default)]
+struct DefaultColourSpaces {
+    gray: bool,
+    rgb: bool,
+    cmyk: bool,
+}
+
+fn page_default_colour_spaces(document: &mut PdfDocument, page_idx: usize) -> DefaultColourSpaces {
+    let spaces = document
+        .get_page(page_idx)
+        .ok()
+        .and_then(|page| page.as_dict().and_then(|d| d.get("Resources")).cloned())
+        .and_then(|resources| document.resolve_references(&resources, 1).ok())
+        .and_then(|resources| resources.as_dict().and_then(|d| d.get("ColorSpace")).cloned())
+        .and_then(|spaces| document.resolve_references(&spaces, 1).ok());
+    let Some(Object::Dictionary(spaces)) = spaces else {
+        return DefaultColourSpaces::default();
+    };
+    DefaultColourSpaces {
+        gray: spaces.contains_key("DefaultGray"),
+        rgb: spaces.contains_key("DefaultRGB"),
+        cmyk: spaces.contains_key("DefaultCMYK"),
+    }
+}
+// ── end pdf_manipulator patch ──
+
 /// Validate color space requirements.
 pub fn validate_colors(
     document: &mut PdfDocument,
@@ -393,8 +424,9 @@ pub fn validate_colors_cancellable(
     // Validate color spaces in content streams
     let page_count = document.page_count()?;
     for page_idx in 0..page_count {
-        // ── pdf_manipulator patch: the page's operators are read as its content is decoded ──
+        // ── pdf_manipulator patch: the page's operators are read as its content is decoded; a Default colour space covers its device colour space (ISO 19005-2, 6.2.4.3) ──
         cancel.check()?;
+        let defaults = page_default_colour_spaces(document, page_idx);
         let operators = match document.page_operators(page_idx) {
             Ok(ops) => ops.with_cancel(cancel.clone()),
             Err(_) => continue,
@@ -402,16 +434,14 @@ pub fn validate_colors_cancellable(
 
         for op in operators.flatten() {
             let op = &op;
+            use crate::content::operators::Operator;
+            let uses_device_color = match op {
+                Operator::SetFillRgb { .. } | Operator::SetStrokeRgb { .. } => !defaults.rgb,
+                Operator::SetFillCmyk { .. } | Operator::SetStrokeCmyk { .. } => !defaults.cmyk,
+                Operator::SetFillGray { .. } | Operator::SetStrokeGray { .. } => !defaults.gray,
+                _ => false,
+            };
             // ── end pdf_manipulator patch ──
-            let uses_device_color = matches!(
-                op,
-                crate::content::operators::Operator::SetFillRgb { .. }
-                    | crate::content::operators::Operator::SetStrokeRgb { .. }
-                    | crate::content::operators::Operator::SetFillCmyk { .. }
-                    | crate::content::operators::Operator::SetStrokeCmyk { .. }
-                    | crate::content::operators::Operator::SetFillGray { .. }
-                    | crate::content::operators::Operator::SetStrokeGray { .. }
-            );
 
             if uses_device_color && !has_output_intent {
                 result.add_error(

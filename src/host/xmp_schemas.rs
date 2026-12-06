@@ -16,6 +16,10 @@ pub(crate) const WRAPPER_NAMESPACE: &str = "adobe:ns:meta/";
 /// `namespaceURI` field names the namespace a schema describes.
 pub(crate) const PDFA_SCHEMA_NAMESPACE: &str = "http://www.aiim.org/pdfa/ns/schema#";
 
+/// The namespace of the extension-schema `type` vocabulary, whose
+/// `namespaceURI` field names the namespace of a value type's own fields.
+pub(crate) const PDFA_TYPE_NAMESPACE: &str = "http://www.aiim.org/pdfa/ns/type#";
+
 /// The namespaces whose properties PDF/A-2 and PDF/A-3 allow without an
 /// extension schema: the schemas of ISO 19005-2 (the ones veraPDF holds as
 /// predefined), the structure types their values use, and the vocabulary of
@@ -52,7 +56,7 @@ pub(crate) const PREDEFINED_NAMESPACES: &[&str] = &[
     "http://www.aiim.org/pdfa/ns/extension/",          // pdfaExtension
     PDFA_SCHEMA_NAMESPACE,                             // pdfaSchema
     "http://www.aiim.org/pdfa/ns/property#",           // pdfaProperty
-    "http://www.aiim.org/pdfa/ns/type#",               // pdfaType
+    PDFA_TYPE_NAMESPACE,                               // pdfaType
     "http://www.aiim.org/pdfa/ns/field#",              // pdfaField
 ];
 
