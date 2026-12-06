@@ -56,10 +56,11 @@ struct GState {
 /// Walks every page of the document.
 pub(super) fn pages(walk: &mut Walk) -> Result<()> {
     walk.output_intents();
-    let count = walk.document.page_count()?;
-    for index in 0..count {
+    // One walk of the page tree: asking for each page's reference walks it again.
+    let references = walk.document.all_page_refs_cancellable(walk.cancel)?;
+    for (index, reference) in references.into_iter().enumerate() {
         walk.cancel.check()?;
-        walk.page(index)?;
+        walk.page(index, reference)?;
     }
     walk.separations();
     Ok(())
@@ -78,13 +79,14 @@ fn defaults_of(walk: &mut Walk, resources: &Node) -> Devices {
 }
 
 impl Walk<'_> {
-    fn page(&mut self, index: usize) -> Result<()> {
+    fn page(&mut self, index: usize, reference: crate::object::ObjectRef) -> Result<()> {
         let Ok(page_object) = self.document.get_page(index) else {
             return Ok(());
         };
-        let at = Loc { root: self.document.get_page_ref(index).ok(), path: Vec::new() };
+        let at = Loc { root: Some(reference), path: Vec::new() };
         let page = Node { object: page_object, at };
         self.transparent = false;
+        self.page_boxes(&page);
         let resources = self.entry(&page, "Resources").unwrap_or(Node { object: Object::Dictionary(Default::default()), at: Loc::default() });
         self.resource_dictionaries(&resources);
         // The page tree hands its resources down to a page that has none; the
@@ -200,7 +202,17 @@ impl Walk<'_> {
         let mut state = initial;
         let mut stack: Vec<GState> = Vec::new();
         let mut first = true;
-        for operator in operators {
+        let mut operators = operators;
+        loop {
+            // What the lexer notes of the bytes of the next operator.
+            crate::host::file_facts::start();
+            let next = operators.next();
+            for found in crate::host::pdfa_file::lexical_issues(crate::host::file_facts::stop(), "a content stream") {
+                self.raise(IssueKind::File, found.clause, found.message, None);
+            }
+            let Some(operator) = next else {
+                break;
+            };
             let Ok(operator) = operator else {
                 self.cancel.check()?;
                 continue;
@@ -547,9 +559,20 @@ impl Walk<'_> {
                 "CS" => "ColorSpace",
                 "I" => "Interpolate",
                 "IM" => "ImageMask",
+                "F" => "Filter",
                 other => other,
             };
             normal.insert(full.to_string(), value);
+        }
+        // 6.1.10: an inline image takes the filters of a stream but LZW.
+        let filters: Vec<String> = match normal.get("Filter") {
+            Some(Object::Name(name)) => vec![name.clone()],
+            Some(Object::Array(names)) => names.iter().filter_map(|n| n.as_name().map(str::to_string)).collect(),
+            _ => Vec::new(),
+        };
+        let allowed = ["ASCIIHexDecode", "AHx", "ASCII85Decode", "A85", "FlateDecode", "Fl", "RunLengthDecode", "RL", "CCITTFaxDecode", "CCF", "DCTDecode", "DCT"];
+        if let Some(filter) = filters.iter().find(|f| !allowed.contains(&f.as_str())) {
+            self.raise(IssueKind::File, "6.1.10", format!("An inline image uses the filter {filter}, which PDF/A does not allow"), None);
         }
         let mask = matches!(normal.get("ImageMask"), Some(Object::Boolean(true)));
         let node = Node { object: Object::Dictionary(normal.clone()), at: Loc::default() };

@@ -54,6 +54,32 @@ fn patch(at: &Loc, edits: Vec<Edit>) -> Option<Patch> {
 }
 
 impl Walk<'_> {
+    // ── 6.1.13: page boundaries ──
+
+    /// A page boundary is at least 3 and at most 14400 units on each side.
+    pub(super) fn page_boxes(&mut self, page: &Node) {
+        for key in ["MediaBox", "CropBox", "BleedBox", "TrimBox", "ArtBox"] {
+            let Some(rectangle) = self.entry(page, key) else {
+                continue;
+            };
+            let Object::Array(corners) = &rectangle.object else {
+                continue;
+            };
+            let numbers: Vec<f64> = corners.iter().filter_map(|c| number(Some(c))).collect();
+            if let [x0, y0, x1, y1] = numbers[..] {
+                let (width, height) = ((x1 - x0).abs(), (y1 - y0).abs());
+                if width < 3.0 || height < 3.0 || width > 14400.0 || height > 14400.0 {
+                    self.raise(
+                        IssueKind::File,
+                        "6.1.13",
+                        format!("The size of the {key} of a page is less than 3 units or more than 14400 units"),
+                        None,
+                    );
+                }
+            }
+        }
+    }
+
     // ── 6.2.3: output intents ──
 
     /// Reads the output intents: sets the colour space of the PDF/A one, and
@@ -425,6 +451,9 @@ impl Walk<'_> {
                         }
                     },
                     "Separation" => {
+                        if let Some(name) = items.get(1).and_then(|o| o.as_name()) {
+                            self.colorant_name(name, "a Separation");
+                        }
                         if let (Some(alternate), Some(tint)) = (item(self, 2), item(self, 3)) {
                             let name = items.get(1).and_then(|o| o.as_name()).unwrap_or("").to_string();
                             let resolved = (self.deep(&alternate.object, 0), self.deep(&tint.object, 0));
@@ -448,12 +477,25 @@ impl Walk<'_> {
         cs
     }
 
+    /// 6.1.8: a colorant name is a valid UTF-8 string once its `#` escapes
+    /// are decoded. The parser keeps each decoded byte as the character of that
+    /// code, so the name's bytes are its characters.
+    fn colorant_name(&mut self, name: &str, space: &str) {
+        let bytes: Option<Vec<u8>> = name.chars().map(|c| u8::try_from(u32::from(c)).ok()).collect();
+        if bytes.is_none_or(|b| std::str::from_utf8(&b).is_err()) {
+            self.raise(IssueKind::File, "6.1.8", format!("The colorant name in {space} colour space is not a valid UTF-8 string"), None);
+        }
+    }
+
     /// 6.2.4.4: each spot colorant of a DeviceN space is in its Colorants.
     fn device_n(&mut self, items: &[Object], space: &Node, resources: &Node, depth: usize) {
         let names: Vec<String> = match items.get(1).and_then(|o| self.follow(o, &space.at, Key::Index(1))).map(|n| n.object) {
             Some(Object::Array(names)) => names.iter().filter_map(|n| n.as_name().map(str::to_string)).collect(),
             _ => return,
         };
+        for name in &names {
+            self.colorant_name(name, "a DeviceN");
+        }
         let attributes = items.get(4).and_then(|o| self.follow(o, &space.at, Key::Index(4)));
         let mut known: Vec<String> = Vec::new();
         if let Some(attributes) = &attributes {

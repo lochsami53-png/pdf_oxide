@@ -297,6 +297,8 @@ pub enum ErrorCode {
     /// A font rule is broken: a CMap, a CIDFont, an encoding, a glyph or a
     /// width PDF/A does not allow
     InvalidFont,
+    /// The file's bytes or its implementation limits break a rule of ISO 19005-2, 6.1
+    InvalidFileStructure,
     // ── end pdf_manipulator patch ──
 
     // Font errors
@@ -394,6 +396,7 @@ impl fmt::Display for ErrorCode {
             ErrorCode::InvalidForm => "FORM-001",
             ErrorCode::InvalidGraphics => "GFX-001",
             ErrorCode::InvalidFont => "FONT-005",
+            ErrorCode::InvalidFileStructure => "FILE-003",
             // ── end pdf_manipulator patch ──
             ErrorCode::FontNotEmbedded => "FONT-001",
             ErrorCode::FontMissingTables => "FONT-002",

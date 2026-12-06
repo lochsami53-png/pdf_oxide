@@ -111,6 +111,9 @@ impl PdfAValidator {
         }
 
         // Run all validators in order
+        run_validator!(|d: &mut PdfDocument, l, r: &mut ValidationResult| {
+            validators::validate_file_bytes_cancellable(d, l, r, cancel)
+        });
         run_validator!(validators::validate_xmp_metadata);
         run_validator!(|d: &mut PdfDocument, l, r: &mut ValidationResult| {
             validators::validate_fonts_cancellable(d, l, r, cancel)

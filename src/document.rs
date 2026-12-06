@@ -2441,6 +2441,20 @@ impl PdfDocument {
         self.xref_repaired
     }
 
+    /// Whether the cross-reference table holds object `id` as an in-use member
+    /// of an object stream.
+    pub(crate) fn in_object_stream(&self, id: u32) -> bool {
+        self.xref
+            .get(id)
+            .is_some_and(|e| e.in_use && e.entry_type == crate::xref::XRefEntryType::Compressed)
+    }
+
+    /// Whether a cross-reference table of the file has its `xref` keyword or
+    /// its first subsection header set apart by anything but one end of line.
+    pub(crate) fn xref_layout_faulty(&self) -> bool {
+        self.xref.layout_faulty
+    }
+
     /// The generation of object `id` in the cross-reference table: its
     /// own for an uncompressed object, 0 for one in an object stream.
     pub(crate) fn object_generation(&self, id: u32) -> Option<u16> {
@@ -3211,8 +3225,34 @@ impl PdfDocument {
 
     /// Load an uncompressed object (Type 1 xref entry).
     fn load_uncompressed_object(&self, obj_ref: ObjectRef, offset: u64) -> Result<Object> {
-        self.load_uncompressed_object_impl(obj_ref, offset, false)
+        // ── pdf_manipulator patch: a load may carry the facts of the object's bytes out ──
+        self.load_uncompressed_object_impl(obj_ref, offset, false, None)
+        // ── end pdf_manipulator patch ──
     }
+
+    // ── pdf_manipulator patch: the facts of an object's bytes, read as the loader reads them ──
+    /// Loads an uncompressed object again, from its place in the file and
+    /// past the cache, and says what its bytes break of ISO 19005-2, 6.1.7.1
+    /// and 6.1.9. `None` for an object the cross-reference table does not
+    /// hold as an uncompressed, in-use one.
+    pub(crate) fn object_facts(
+        &self,
+        obj_ref: ObjectRef,
+    ) -> Option<(Object, crate::host::file_facts::ObjectFacts)> {
+        let entry = self.xref.get(obj_ref.id)?;
+        if !entry.in_use || entry.entry_type != crate::xref::XRefEntryType::Uncompressed {
+            return None;
+        }
+        // The guard is the one `load_object` takes at depth 0; a load nested in
+        // this one (a stream's indirect `/Length`) then takes none.
+        let _load_guard = self.load_lock.lock_or_recover();
+        RECURSION_DEPTH.with(|d| *d.borrow_mut() += 1);
+        let mut facts = crate::host::file_facts::ObjectFacts::default();
+        let object = self.load_uncompressed_object_impl(obj_ref, entry.offset, false, Some(&mut facts));
+        RECURSION_DEPTH.with(|d| *d.borrow_mut() -= 1);
+        Some((object.ok()?, facts))
+    }
+    // ── end pdf_manipulator patch ──
 
     /// Promote labels in rowspan-sparse columns so they sort at the top
     /// of their data-row block instead of landing mid-group.
@@ -3737,12 +3777,15 @@ impl PdfDocument {
     }
 
     /// Implementation with recursion guard to prevent infinite loops.
+    // ── pdf_manipulator patch: a load may carry the facts of the object's bytes out ──
     fn load_uncompressed_object_impl(
         &self,
         obj_ref: ObjectRef,
         offset: u64,
         already_corrected: bool,
+        mut facts: Option<&mut crate::host::file_facts::ObjectFacts>,
     ) -> Result<Object> {
+        // ── end pdf_manipulator patch ──
         // ── pdf_manipulator patch: the object is read through a growing window, never line by line ──
         // --- Phase 1: the object header, from a window that grows from the offset ---
         // Each growth is one seek and one read of the source, so a concurrent
@@ -3819,7 +3862,9 @@ impl PdfDocument {
                             corrected_offset,
                             offset
                         );
-                        return self.load_uncompressed_object_impl(obj_ref, corrected_offset, true);
+                        // ── pdf_manipulator patch: a load may carry the facts of the object's bytes out ──
+                        return self.load_uncompressed_object_impl(obj_ref, corrected_offset, true, facts);
+                        // ── end pdf_manipulator patch ──
                     }
                 }
 
@@ -3852,7 +3897,9 @@ impl PdfDocument {
                         parts[0],
                         scan_offset
                     );
-                    return self.load_uncompressed_object_impl(obj_ref, scan_offset, true);
+                    // ── pdf_manipulator patch: a load may carry the facts of the object's bytes out ──
+                    return self.load_uncompressed_object_impl(obj_ref, scan_offset, true, facts);
+                    // ── end pdf_manipulator patch ──
                 }
             }
         }
@@ -3921,6 +3968,18 @@ impl PdfDocument {
         // The body ends at `endobj`, or, for a stream, at the end of the line
         // after the `stream` keyword: the data is never read here, only
         // located. There is no size limit; an object is as large as it is.
+        if let Some(facts) = facts.as_deref_mut() {
+            // An offset the table gives a line end early still finds the object.
+            let skip = window.buf.iter().take_while(|b| b.is_ascii_whitespace()).count();
+            let (spacing, no_eol) = crate::host::file_facts::header_facts(&window.buf[skip..]);
+            facts.bad_header_spacing = spacing;
+            facts.bad_obj_end = no_eol;
+            let mut before = [0u8; 1];
+            let prior = (offset + skip as u64)
+                .checked_sub(1)
+                .and_then(|at| (self.source.read_at(at, &mut before).ok()? == 1).then_some(before[0]));
+            facts.bad_number_start = !crate::host::file_facts::number_starts_line(prior);
+        }
         let mut scanned = content_start;
         let end = loop {
             if let Some(end) = find_body_end(&window.buf, content_start, &mut scanned) {
@@ -3966,9 +4025,19 @@ impl PdfDocument {
         };
 
         let mut obj = match end {
-            Some(BodyEnd::EndObj(at)) => parse_or_null(&window.buf[content_start..at]),
+            Some(BodyEnd::EndObj(at)) => {
+                if let Some(facts) = facts.as_deref_mut() {
+                    // The bytes after `endobj` are read so that its end can be told.
+                    let _ = window.ensure(at + 8);
+                    let file_ends = window.buf.len() < at + 8;
+                    let (before, after) = crate::host::file_facts::endobj_facts(&window.buf, at, file_ends);
+                    facts.bad_endobj_start = before;
+                    facts.bad_endobj_end = after;
+                }
+                parse_or_null(&window.buf[content_start..at])
+            },
             Some(BodyEnd::Stream(keyword)) => {
-                self.load_stream_object(obj_ref, offset, &mut window, content_start, keyword)?
+                self.load_stream_object(obj_ref, offset, &mut window, content_start, keyword, facts.as_deref_mut())?
             },
             None => {
                 let msg = format!(
@@ -4014,9 +4083,13 @@ impl PdfDocument {
         }
 
         // Cache the object
-        self.object_cache
-            .lock_or_recover()
-            .insert(obj_ref, obj.clone());
+        // ── pdf_manipulator patch: a load that asks for facts reads past the cache ──
+        if facts.is_none() {
+            self.object_cache
+                .lock_or_recover()
+                .insert(obj_ref, obj.clone());
+        }
+        // ── end pdf_manipulator patch ──
 
         Ok(obj)
     }
@@ -4035,6 +4108,7 @@ impl PdfDocument {
         window: &mut Window<'_>,
         content_start: usize,
         keyword: usize,
+        mut facts: Option<&mut crate::host::file_facts::ObjectFacts>,
     ) -> Result<Object> {
         let is_space = |b: u8| b.is_ascii_whitespace() || b == 0;
         let spec_violation = |message: &str| {
@@ -4086,6 +4160,10 @@ impl PdfDocument {
             0
         };
         let start = window.offset_of(after + eol);
+        let mut stream_facts = crate::host::file_facts::StreamFacts {
+            bad_stream_end: !(tail.starts_with(b"\r\n") || tail.starts_with(b"\n")),
+            ..Default::default()
+        };
 
         let declared = match dict.get("Length") {
             Some(Object::Integer(n)) if *n >= 0 => Some(*n as u64),
@@ -4104,8 +4182,12 @@ impl PdfDocument {
             let skip = tail.iter().take_while(|&&b| is_space(b)).count();
             Ok(tail[skip..].starts_with(b"endstream"))
         };
+        let held = match declared {
+            Some(len) => holds(len)?,
+            None => false,
+        };
         let len = match declared {
-            Some(len) if holds(len)? => len,
+            Some(len) if held => len,
             _ => {
                 let Some(found) = self.source.find(start, b"endstream")? else {
                     log::warn!(
@@ -4150,6 +4232,22 @@ impl PdfDocument {
             },
         };
 
+        if let Some(facts) = facts.as_deref_mut() {
+            let mut tail = [0u8; 96];
+            let n = self.source.read_at(start.saturating_add(len), &mut tail).unwrap_or(0);
+            let mut last = [0u8; 1];
+            let prev = len
+                .checked_sub(1)
+                .and_then(|back| (self.source.read_at(start + back, &mut last).ok()? == 1).then_some(last[0]));
+            let (found, endobj) = crate::host::file_facts::stream_tail(prev, &tail[..n], held);
+            stream_facts.bad_endstream_start = found.bad_endstream_start;
+            stream_facts.bad_length = found.bad_length;
+            facts.stream = Some(stream_facts);
+            if let Some((before, after)) = endobj {
+                facts.bad_endobj_start = before;
+                facts.bad_endobj_end = after;
+            }
+        }
         let extent = Extent::new(Arc::clone(&self.source), start, len, obj_ref, &dict);
         Ok(Object::Stream { dict, body: StreamBody::Extent(extent) })
     }

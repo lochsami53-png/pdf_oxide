@@ -50,6 +50,9 @@ pub(crate) enum IssueKind {
     Reference,
     /// A font dictionary, its CMap, its glyphs or its metrics PDF/A does not allow.
     Font,
+    /// A hex string, a number, a string or a name of a content stream, or the
+    /// size of a page, that PDF/A does not allow.
+    File,
 }
 
 /// A step from an object to one of its parts.
@@ -130,7 +133,7 @@ pub(super) struct Walk<'a> {
     pub transparent: bool,
     /// The glyph models of the fonts selected so far, by object number, oldest
     /// first, and the bytes of the programs they hold.
-    pub models: HashMap<u32, std::rc::Rc<glyphs::FontModel>>,
+    pub models: HashMap<u32, Option<std::rc::Rc<glyphs::FontModel>>>,
     pub model_order: std::collections::VecDeque<u32>,
     pub model_bytes: usize,
 }

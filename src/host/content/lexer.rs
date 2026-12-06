@@ -199,12 +199,16 @@ fn hex_bytes(digits: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(digits.len() / 2 + 1);
     let mut high: Option<u8> = None;
     for &c in digits.iter().filter(|c| !c.is_ascii_whitespace()) {
+        if !c.is_ascii_hexdigit() {
+            crate::host::file_facts::note(crate::host::file_facts::HEX_BAD);
+        }
         match high.take() {
             Some(h) => out.push(h << 4 | nibble(c)),
             None => high = Some(nibble(c)),
         }
     }
     if let Some(h) = high {
+        crate::host::file_facts::note(crate::host::file_facts::HEX_ODD);
         out.push(h << 4);
     }
     out
@@ -220,7 +224,13 @@ fn hex_bytes(digits: &[u8]) -> Vec<u8> {
 /// does.
 fn fast_value(b: &[u8]) -> Option<Object> {
     match b[0] {
-        b'(' => Some(Object::String(decode_literal_string_escapes(&b[1..b.len() - 1]))),
+        b'(' => {
+            let text = decode_literal_string_escapes(&b[1..b.len() - 1]);
+            if text.len() > 32767 {
+                crate::host::file_facts::note(crate::host::file_facts::STRING_LENGTH);
+            }
+            Some(Object::String(text))
+        },
         b'<' => Some(Object::String(hex_bytes(&b[1..b.len() - 1]))),
         b'/' => None,
         _ => {
@@ -238,6 +248,9 @@ fn fast_value(b: &[u8]) -> Option<Object> {
                         return None;
                     }
                     let n = value(digits, 0) as i64;
+                    if n > i64::from(i32::MAX) {
+                        crate::host::file_facts::note(crate::host::file_facts::INT_RANGE);
+                    }
                     Some(Object::Integer(if negative { -n } else { n }))
                 },
                 Some(dot) => {

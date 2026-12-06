@@ -385,8 +385,26 @@ pub fn validate_colors_cancellable(
             IssueKind::PostScript => ErrorCode::PostScriptNotAllowed,
             IssueKind::Reference => ErrorCode::ReferenceXObjectNotAllowed,
             IssueKind::Font => ErrorCode::InvalidFont,
+            IssueKind::File => ErrorCode::InvalidFileStructure,
         };
         result.add_error(ComplianceError::new(code, issue.message).with_clause(issue.clause));
+    }
+    Ok(())
+}
+// ── end pdf_manipulator patch ──
+
+// ── pdf_manipulator patch: the rules of the file as bytes (ISO 19005-2, 6.1) ──
+/// Checks the header, the cross-reference layout, each object's spacing and
+/// line ends, how strings are written and the implementation limits, and stops
+/// with the cancelled error once `cancel` reports cancelled.
+pub fn validate_file_bytes_cancellable(
+    document: &mut PdfDocument,
+    _level: PdfALevel,
+    result: &mut ValidationResult,
+    cancel: &crate::cancel::CancelCheck,
+) -> Result<()> {
+    for found in crate::host::pdfa_file::findings(document, cancel)? {
+        result.add_error(ComplianceError::new(ErrorCode::InvalidFileStructure, found.message).with_clause(found.clause));
     }
     Ok(())
 }

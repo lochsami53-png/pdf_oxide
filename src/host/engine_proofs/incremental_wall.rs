@@ -159,6 +159,7 @@ const KINDS: &[(&str, &str, &[&str])] = &[
     ("refused_merge", "refused", &["merged_sources"]),
     ("refused_merge_form", "refused", &["merged_form_fields", "merged_acroform_dr", "merged_acroform_da"]),
     ("refused_merged_page_rotation", "refused", &["merged_page_props"]),
+    ("refused_rewrite_required", "refused", &["rewrite_required"]),
     ("refused_page_content", "refused", &["modified_content", "structure_modified"]),
     ("refused_erase_region", "refused", &["erase_regions"]),
     ("refused_image_modification", "refused", &["image_modifications"]),
@@ -479,6 +480,20 @@ fn refused_redaction_applied() {
             e.apply_redactions_destructive(crate::redaction::RedactionOptions::default()).unwrap();
         },
         REDACTED,
+    );
+}
+
+/// A conversion to PDF/A that leaves the source's own bytes for a full
+/// rewrite to write clean makes the incremental save refuse. No Dart battery
+/// sees the field: the wall pairs each refused field of the editor, which
+/// Dart cannot see, with its own test.
+#[test]
+fn refused_rewrite_required() {
+    refused(
+        "rewrite required",
+        &two_pages(),
+        |e| e.require_rewrite("the source's own bytes break a rule of PDF/A that only a full rewrite writes clean"),
+        "own bytes",
     );
 }
 

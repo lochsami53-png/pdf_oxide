@@ -580,6 +580,14 @@ pub fn decode_hex(hex_bytes: &[u8]) -> Result<Vec<u8>> {
         .copied()
         .collect();
 
+    // ── pdf_manipulator patch: how a hex string is written is a fact its bytes no longer say ──
+    if hex_str.len() % 2 == 1 {
+        crate::host::file_facts::note(crate::host::file_facts::HEX_ODD);
+    }
+    if !hex_str.iter().all(u8::is_ascii_hexdigit) {
+        crate::host::file_facts::note(crate::host::file_facts::HEX_BAD);
+    }
+    // ── end pdf_manipulator patch ──
     // Handle empty hex string
     if hex_str.is_empty() {
         return Ok(Vec::new());

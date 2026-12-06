@@ -54,7 +54,7 @@ pub(super) struct Glyph {
 }
 
 /// An embedded font as the glyph rules read it.
-pub(super) struct FontModel {
+pub(crate) struct FontModel {
     name: String,
     info: FontInfo,
     composite: bool,
@@ -292,16 +292,28 @@ impl Walk<'_> {
     /// The glyph model of the font `node`, or `None` when the glyph rules do
     /// not read it: a font with no embedded program, a Type 3 font, a program
     /// of the Type 1 kind, and a composite font whose codes are not CIDs.
+    ///
+    /// The answer is kept by the font's object number, a `None` as well: a
+    /// font of no embedded program is asked about at every `Tf` of the
+    /// document, and its dictionary is read once.
     pub(super) fn font_model(&mut self, node: &Node) -> Option<Rc<FontModel>> {
         let key = node.at.root.filter(|_| node.at.path.is_empty()).map(|r| r.id);
         if let Some(found) = key.and_then(|k| self.models.get(&k)) {
-            return Some(found.clone());
+            return found.clone();
         }
+        let built = self.build_font_model(node);
+        if let Some(key) = key {
+            self.keep_model(key, built.clone());
+        }
+        built
+    }
+
+    fn build_font_model(&mut self, node: &Node) -> Option<Rc<FontModel>> {
         let dict = dictionary_of(&node.object)?;
         let composite = match dict.get("Subtype").and_then(|o| o.as_name()) {
             Some("Type0") => true,
             Some("Type1" | "MMType1" | "TrueType") => false,
-            Some("Type3") => return self.type3_model(node, key),
+            Some("Type3") => return self.type3_model(node),
             _ => return None,
         };
         let identity = dict.get("Encoding").and_then(|o| o.as_name()).is_some_and(|n| matches!(n, "Identity-H" | "Identity-V"));
@@ -325,15 +337,12 @@ impl Walk<'_> {
             glyphs: RefCell::new(HashMap::new()),
             bytes,
         });
-        if let Some(key) = key {
-            self.keep_model(key, model.clone());
-        }
         Some(model)
     }
 
     /// The model of a Type 3 font: the width each glyph procedure declares in
     /// its `d0` or `d1` operator, in glyph space, as the font's `Widths` give it.
-    fn type3_model(&mut self, node: &Node, key: Option<u32>) -> Option<Rc<FontModel>> {
+    fn type3_model(&mut self, node: &Node) -> Option<Rc<FontModel>> {
         let info = FontInfo::from_dict(&node.object, self.document).ok()?;
         let procedures = self.entry(node, "CharProcs")?;
         let mut declared = HashMap::new();
@@ -366,29 +375,27 @@ impl Walk<'_> {
             glyphs: RefCell::new(HashMap::new()),
             bytes: 0,
         });
-        if let Some(key) = key {
-            self.keep_model(key, model.clone());
-        }
         Some(model)
     }
 
-    /// Keeps `model` for the next time the font is selected, forgetting the
-    /// oldest ones once the programs held pass the budget of the machine's
-    /// font cache; a model above the budget is not kept.
-    fn keep_model(&mut self, key: u32, model: Rc<FontModel>) {
+    /// Keeps `model` (or that the font has none) for the next time the font
+    /// is selected, forgetting the oldest ones once the programs held pass the
+    /// budget of the machine's font cache; a model above the budget is not kept.
+    fn keep_model(&mut self, key: u32, model: Option<Rc<FontModel>>) {
         let budget = crate::host::font_budget::MACHINE_FONT_BYTES;
-        if model.bytes > budget {
+        let bytes = model.as_ref().map_or(0, |m| m.bytes);
+        if bytes > budget {
             return;
         }
-        while self.model_bytes + model.bytes > budget {
+        while self.model_bytes + bytes > budget {
             let Some(oldest) = self.model_order.pop_front() else {
                 break;
             };
             if let Some(gone) = self.models.remove(&oldest) {
-                self.model_bytes -= gone.bytes;
+                self.model_bytes -= gone.map_or(0, |m| m.bytes);
             }
         }
-        self.model_bytes += model.bytes;
+        self.model_bytes += bytes;
         self.model_order.push_back(key);
         self.models.insert(key, model);
     }

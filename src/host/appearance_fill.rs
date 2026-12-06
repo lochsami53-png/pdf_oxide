@@ -50,10 +50,10 @@ pub(crate) fn fill_missing_appearances(
 ) -> Result<Filled> {
     let mut filled = Filled::default();
     let mut fonts = Fonts::new();
-    let pages = editor.source_mut().page_count()?;
-    for page in 0..pages {
+    // One walk of the page tree: asking for each page's reference walks it again.
+    let references = editor.source().all_page_refs_cancellable(cancel)?;
+    for page_ref in references {
         cancel.check()?;
-        let page_ref = editor.source().get_page_ref(page)?;
         let page_object = editor.source().load_object(page_ref)?;
         let Some(annots) = page_object.as_dict().and_then(|d| d.get("Annots")) else {
             continue;

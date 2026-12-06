@@ -92,6 +92,11 @@ pub struct CrossRefTable {
     pub(crate) entries: HashMap<u32, XRefEntry>,
     /// Trailer dictionary (for xref streams, this is the stream dictionary)
     trailer: Option<HashMap<String, Object>>,
+    // ── pdf_manipulator patch: how a table is laid out in the file, as ISO 19005-2, 6.1.4 reads it ──
+    /// Whether a table the file holds has its `xref` keyword or its first
+    /// subsection header set apart by anything but one end of line.
+    pub(crate) layout_faulty: bool,
+    // ── end pdf_manipulator patch ──
 }
 
 impl CrossRefTable {
@@ -100,6 +105,9 @@ impl CrossRefTable {
         Self {
             entries: HashMap::new(),
             trailer: None,
+            // ── pdf_manipulator patch: how a table is laid out in the file ──
+            layout_faulty: false,
+            // ── end pdf_manipulator patch ──
         }
     }
 
@@ -170,6 +178,9 @@ impl CrossRefTable {
     /// Entries in self override entries in other (for incremental updates).
     /// This is used when following /Prev pointers in the trailer.
     pub fn merge_from(&mut self, other: CrossRefTable) {
+        // ── pdf_manipulator patch: how a table is laid out in the file ──
+        self.layout_faulty |= other.layout_faulty;
+        // ── end pdf_manipulator patch ──
         // Add entries from other that don't exist in self
         for (obj_num, entry) in other.entries {
             self.entries.entry(obj_num).or_insert(entry);
@@ -569,6 +580,9 @@ fn parse_traditional_xref<R: Read + Seek>(reader: &mut R, offset: u64) -> Result
             continue; // Skip empty lines (don't count toward limit)
         }
         if trimmed.starts_with("xref") {
+            // ── pdf_manipulator patch: the keyword stands alone on its line (ISO 19005-2, 6.1.4) ──
+            xref.layout_faulty |= line != "xref";
+            // ── end pdf_manipulator patch ──
             break; // Found xref keyword
         }
         // Tolerate a few unexpected lines before xref
@@ -580,9 +594,13 @@ fn parse_traditional_xref<R: Read + Seek>(reader: &mut R, offset: u64) -> Result
     }
 
     // Parse subsections
-    // ── pdf_manipulator patch: file-level scans run in bounded windows ──
+    // ── pdf_manipulator patch: file-level scans run in bounded windows; the first subsection header follows the keyword at once ──
+    let mut first_line = true;
     while let Some(line) = lines.next() {
         let trimmed = line.trim();
+        if std::mem::take(&mut first_line) {
+            xref.layout_faulty |= line != trimmed || trimmed.is_empty();
+        }
         // ── end pdf_manipulator patch ──
 
         // End of xref table

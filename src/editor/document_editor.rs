@@ -866,6 +866,11 @@ pub struct DocumentEditor {
     flatten_forms_pages: std::collections::HashSet<usize>,
     /// Flag to remove AcroForm from catalog after form flattening
     remove_acroform: bool,
+    // ── pdf_manipulator patch: a save that keeps the source's bytes cannot carry the edits ──
+    /// Why only a full rewrite can write the staged edits: a fault of the
+    /// source's own bytes that the edits promise to leave clean.
+    rewrite_required: Option<&'static str>,
+    // ── end pdf_manipulator patch ──
     /// Warnings collected during form flattening (e.g. widgets with no /AP stream)
     flatten_warnings: Vec<String>,
     /// Embedded files to add to the document
@@ -979,6 +984,7 @@ impl DocumentEditor {
             image_modifications: _,
             flatten_forms_pages: _,
             remove_acroform: _,
+            rewrite_required: _,
             flatten_warnings: _,
             embedded_files: _,
             modified_form_fields: _,
@@ -1018,6 +1024,7 @@ impl DocumentEditor {
             ("image_modifications", IncrementalClass::Refused.name(), "'page content was drawn, erased or rebuilt'"),
             ("flatten_forms_pages", IncrementalClass::Refused.name(), "'annotations were changed or flattened'"),
             ("remove_acroform", IncrementalClass::Refused.name(), "'form fields were removed'"),
+            ("rewrite_required", IncrementalClass::Refused.name(), "'the source's own bytes break a rule the edits promise to leave clean'"),
             ("flatten_warnings", IncrementalClass::Cache.name(), "diagnostics of a flatten, which is refused"),
             ("embedded_files", IncrementalClass::Refused.name(), "'files were embedded'"),
             ("modified_form_fields", IncrementalClass::Carried.name(), "an existing field's edits flush into the append's replaced objects (flush_form_fields_to_modified_objects); a new field is refused ('form fields or objects were added')"),
@@ -1336,6 +1343,9 @@ impl DocumentEditor {
             image_modifications: HashMap::new(),
             flatten_forms_pages: std::collections::HashSet::new(),
             remove_acroform: false,
+            // ── pdf_manipulator patch: a save that keeps the source's bytes cannot carry the edits ──
+            rewrite_required: None,
+            // ── end pdf_manipulator patch ──
             flatten_warnings: Vec::new(),
             embedded_files: Vec::new(),
             modified_form_fields: HashMap::new(),
@@ -1393,6 +1403,9 @@ impl DocumentEditor {
             image_modifications: HashMap::new(),
             flatten_forms_pages: std::collections::HashSet::new(),
             remove_acroform: false,
+            // ── pdf_manipulator patch: a save that keeps the source's bytes cannot carry the edits ──
+            rewrite_required: None,
+            // ── end pdf_manipulator patch ──
             flatten_warnings: Vec::new(),
             embedded_files: Vec::new(),
             modified_form_fields: HashMap::new(),
@@ -1454,6 +1467,9 @@ impl DocumentEditor {
             image_modifications: HashMap::new(),
             flatten_forms_pages: std::collections::HashSet::new(),
             remove_acroform: false,
+            // ── pdf_manipulator patch: a save that keeps the source's bytes cannot carry the edits ──
+            rewrite_required: None,
+            // ── end pdf_manipulator patch ──
             flatten_warnings: Vec::new(),
             embedded_files: Vec::new(),
             modified_form_fields: HashMap::new(),
@@ -2785,9 +2801,17 @@ impl DocumentEditor {
             "the source's cross-reference table was broken and rebuilt on open"
         } else if self.source.header_offset() != 0 {
             "bytes precede the PDF header"
+        } else if let Some(why) = self.rewrite_required {
+            why
         } else {
             return None;
         })
+    }
+
+    /// Makes an incremental save refuse, for `why`: the source's own bytes
+    /// break a rule that only a full rewrite writes clean.
+    pub(crate) fn require_rewrite(&mut self, why: &'static str) {
+        self.rewrite_required = Some(why);
     }
 
     /// Whether the staged edits only set form field values: what a
@@ -5282,6 +5306,9 @@ impl DocumentEditor {
         } else {
             (major, minor)
         };
+        // ── end pdf_manipulator patch ──
+        // ── pdf_manipulator patch: there is no PDF 1.8 or 1.9; PDF/A-2 and -3 are built on 1.7 ──
+        let (major, minor) = if major == 1 && minor > 7 { (1, 7) } else { (major, minor) };
         // ── end pdf_manipulator patch ──
         write!(writer, "%PDF-{}.{}\n", major, minor)?;
         // Binary marker per spec (bytes > 127 to indicate binary content)

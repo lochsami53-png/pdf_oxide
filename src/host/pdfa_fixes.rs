@@ -442,6 +442,38 @@ pub(crate) fn fix_form(editor: &mut DocumentEditor) -> Outcome {
     outcome
 }
 
+// ── 6.1.12: permissions ──
+
+/// Removes the keys of the catalog's permissions dictionary that are neither
+/// `UR3` nor `DocMDP` (6.1.12): ISO 32000-1 defines no other, so a reader
+/// takes nothing from them.
+pub(crate) fn remove_extra_permissions(editor: &mut DocumentEditor) -> Outcome {
+    let mut outcome = Outcome::default();
+    let Some((catalog_ref, mut catalog)) = catalog(editor) else {
+        return outcome;
+    };
+    let Some(perms) = catalog.get("Perms").cloned() else {
+        return outcome;
+    };
+    let Some(mut dictionary) = current_dictionary(editor, &perms) else {
+        return outcome;
+    };
+    let before = dictionary.len();
+    dictionary.retain(|key, _| key == "UR3" || key == "DocMDP");
+    if dictionary.len() == before {
+        return outcome;
+    }
+    match perms {
+        Object::Reference(r) => editor.insert_modified(r.id, Object::Dictionary(dictionary)),
+        _ => {
+            catalog.insert("Perms".to_string(), Object::Dictionary(dictionary));
+            editor.insert_modified(catalog_ref.id, Object::Dictionary(catalog));
+        },
+    }
+    outcome.done.push((ActionType::FixedGraphics, "Removed the keys of the permissions dictionary that are neither UR3 nor DocMDP".to_string()));
+    outcome
+}
+
 // ── 6.8: embedded files ──
 
 /// Completes what the embedded files of the document lack (6.8): a MIME type of

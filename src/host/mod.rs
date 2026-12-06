@@ -39,6 +39,7 @@ pub(crate) mod render_stream;
 pub(crate) mod resource_prune;
 pub(crate) mod row_space;
 pub(crate) mod ruling_grid;
+pub(crate) mod file_facts;
 pub(crate) mod scan;
 pub(crate) mod forward;
 pub(crate) mod span_index;
@@ -55,6 +56,8 @@ pub(crate) mod file_id;
 pub(crate) mod pdfa_checks;
 #[cfg(feature = "pdfa")]
 pub(crate) mod pdfa_fixes;
+#[cfg(feature = "pdfa")]
+pub(crate) mod pdfa_file;
 #[cfg(feature = "pdfa")]
 pub(crate) mod pdfa_files;
 #[cfg(feature = "pdfa")]

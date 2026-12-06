@@ -221,6 +221,11 @@ fn parse_number(input: &[u8]) -> IResult<&[u8], Token<'_>> {
         if sign == Some('-') {
             num = -num;
         }
+        // ── pdf_manipulator patch: an integer outside the 32-bit range is a fact the parsed value no longer says ──
+        if num.unsigned_abs() > i32::MAX as u64 {
+            crate::host::file_facts::note(crate::host::file_facts::INT_RANGE);
+        }
+        // ── end pdf_manipulator patch ──
         Ok((input, Token::Integer(num)))
     }
 }
@@ -288,6 +293,13 @@ fn parse_literal_string(input: &[u8]) -> IResult<&[u8], Token<'_>> {
     let content = &remaining[..pos - 1];
     remaining = &remaining[pos..];
 
+    // ── pdf_manipulator patch: a string of more than 32767 bytes is a fact worth the escapes' decoding ──
+    if content.len() > 32767
+        && crate::parser::decode_literal_string_escapes(content).len() > 32767
+    {
+        crate::host::file_facts::note(crate::host::file_facts::STRING_LENGTH);
+    }
+    // ── end pdf_manipulator patch ──
     Ok((remaining, Token::LiteralString(content)))
 }
 
@@ -399,7 +411,13 @@ fn parse_name(input: &[u8]) -> IResult<&[u8], Token<'_>> {
                 //
                 // Empty names (e.g., "/ ") are technically invalid per spec but
                 // we allow them in lenient mode for compatibility with malformed PDFs.
-                Token::Name(decode_name_escapes(name_str))
+                let decoded = decode_name_escapes(name_str);
+                // ── pdf_manipulator patch: a name of more than 127 bytes is a fact the parsed name keeps, but the content walk does not read it ──
+                if name_str.len() > 127 && decoded.chars().count() > 127 {
+                    crate::host::file_facts::note(crate::host::file_facts::NAME_LENGTH);
+                }
+                // ── end pdf_manipulator patch ──
+                Token::Name(decoded)
             },
         ),
     )

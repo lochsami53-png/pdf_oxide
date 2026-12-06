@@ -181,7 +181,11 @@ impl Walk<'_> {
                 if let Ok(reader) = crate::host::content::parts::decoded_reader(&encoding.object) {
                     let _ = reader.take(CMAP_BYTES).read_to_end(&mut text);
                 }
-                let stream_mode = crate::fonts::cmap::parse_wmode_directive_public(&String::from_utf8_lossy(&text)).map_or(0, i64::from);
+                let program = String::from_utf8_lossy(&text);
+                if cid_above_limit(&program) {
+                    self.raise(IssueKind::File, "6.1.13", "An embedded CMap maps a code to a CID above 65535".into(), None);
+                }
+                let stream_mode = crate::fonts::cmap::parse_wmode_directive_public(&program).map_or(0, i64::from);
                 if dict_mode != stream_mode {
                     self.raise(
                         IssueKind::Font,
@@ -288,6 +292,26 @@ impl Walk<'_> {
             }
         }
     }
+}
+
+/// Whether a CMap program maps a code or a range of codes to a CID above 65535:
+/// the last number of each line of a `begincidrange` or `begincidchar` section.
+fn cid_above_limit(program: &str) -> bool {
+    let mut inside = false;
+    for line in program.lines() {
+        let mut words = line.split_whitespace();
+        match words.clone().last() {
+            Some("begincidrange" | "begincidchar") => inside = true,
+            Some("endcidrange" | "endcidchar") => inside = false,
+            Some(last) if inside => {
+                if last.parse::<u64>().is_ok_and(|cid| cid > 65535) && words.next().is_some_and(|w| w.starts_with('<')) {
+                    return true;
+                }
+            },
+            _ => {},
+        }
+    }
+    false
 }
 
 /// Whether the Adobe Glyph List names the glyph, in full or as `uniXXXX` or

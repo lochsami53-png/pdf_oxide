@@ -218,6 +218,8 @@ pub enum ActionType {
     FixedGraphics,
     /// Completed the file specification or the association of an embedded file.
     FixedEmbeddedFile,
+    /// Left the bytes of the file to a full rewrite, which writes them clean.
+    RewroteFile,
     // ── end pdf_manipulator patch ──
     /// Added document language.
     AddedLanguage,
@@ -425,7 +427,10 @@ impl PdfAConverter {
         // FontNotEmbedded is location-specific (each font is a separate error);
         // all other codes are document-level and only need to be applied once.
         // ── pdf_manipulator patch: an extension schema is fixed per prefix ──
-        let per_location = matches!(error.code, ErrorCode::FontNotEmbedded | ErrorCode::XmpExtensionSchemaMissing);
+        let per_location = matches!(
+            error.code,
+            ErrorCode::FontNotEmbedded | ErrorCode::XmpExtensionSchemaMissing | ErrorCode::InvalidFileStructure
+        );
         if !per_location && !applied.insert(error.code) {
             return Ok(());
         }
@@ -551,6 +556,21 @@ impl PdfAConverter {
             },
             ErrorCode::InvalidGraphics => {
                 self.fix_graphics(editor, result, crate::host::pdfa_graphics::IssueKind::Graphics, ErrorCode::InvalidGraphics)?;
+            },
+            ErrorCode::InvalidFileStructure => {
+                let clause = error.clause.as_deref().unwrap_or("");
+                if clause == "6.1.12" && error.message.contains("other than") {
+                    let outcome = crate::host::pdfa_fixes::remove_extra_permissions(editor);
+                    Self::record(outcome, ErrorCode::InvalidFileStructure, result);
+                } else if crate::host::pdfa_file::rewrite_clears(clause, &error.message) {
+                    editor.require_rewrite("the source's own bytes break a rule of PDF/A that only a full rewrite writes clean");
+                    result.add_action(
+                        ConversionAction::new(ActionType::RewroteFile, error.message.clone())
+                            .with_fixed_error(ErrorCode::InvalidFileStructure),
+                    );
+                } else {
+                    result.add_error(ConversionError::new(error.code, format!("Cannot automatically fix: {}", error.message)));
+                }
             },
             ErrorCode::MissingAfRelationship => {
                 let outcome = crate::host::pdfa_fixes::fix_embedded_files(editor, &self.cancel)?;
