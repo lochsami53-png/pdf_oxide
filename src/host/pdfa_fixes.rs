@@ -78,7 +78,9 @@ pub(crate) fn fix_annotations(editor: &mut DocumentEditor, cancel: &CancelCheck)
         let Some(Object::Array(items)) = page.get("Annots").and_then(|a| current(editor, a)) else {
             continue;
         };
-        for item in items {
+        let mut rewritten = items.clone();
+        let mut direct_changed = false;
+        for (position, item) in items.into_iter().enumerate() {
             cancel.check()?;
             let Some(mut annotation) = current_dictionary(editor, &item) else {
                 continue;
@@ -118,14 +120,30 @@ pub(crate) fn fix_annotations(editor: &mut DocumentEditor, cancel: &CancelCheck)
                     editor.insert_modified(r.id, Object::Dictionary(annotation));
                     outcome.done.extend(notes);
                 },
-                _ => outcome.refused.push(format!(
-                    "A {name} annotation on page {} is written inside the page, so it cannot be changed",
-                    index + 1
-                )),
+                _ => {
+                    rewritten[position] = Object::Dictionary(annotation);
+                    direct_changed = true;
+                    outcome.done.extend(notes);
+                },
             }
+        }
+        if direct_changed {
+            store_annotations(editor, page_ref, page, rewritten);
         }
     }
     Ok(outcome)
+}
+
+/// Writes `items` as the annotation array of the page: in the array object
+/// when the page refers to one, in the page otherwise.
+fn store_annotations(editor: &mut DocumentEditor, page_ref: ObjectRef, mut page: Dictionary, items: Vec<Object>) {
+    match page.get("Annots") {
+        Some(Object::Reference(array)) => editor.insert_modified(array.id, Object::Array(items)),
+        _ => {
+            page.insert("Annots".to_string(), Object::Array(items));
+            editor.insert_modified(page_ref.id, Object::Dictionary(page));
+        },
+    }
 }
 
 /// Removes every appearance but the normal one from the appearance dictionary
@@ -259,9 +277,19 @@ pub(crate) fn remove_forbidden_actions(editor: &mut DocumentEditor, cancel: &Can
         let Some(Object::Array(items)) = annotations else {
             continue;
         };
-        for item in items {
+        let mut rewritten = items.clone();
+        let mut direct_changed = false;
+        for (position, item) in items.iter().enumerate() {
             cancel.check()?;
-            annotation_actions(editor, &item, index + 1, &mut outcome);
+            if let Some(fixed) = annotation_actions(editor, item, index + 1, &mut outcome) {
+                rewritten[position] = fixed;
+                direct_changed = true;
+            }
+        }
+        if direct_changed {
+            if let Some(current_page) = current_dictionary(editor, &Object::Reference(page_ref)) {
+                store_annotations(editor, page_ref, current_page, rewritten);
+            }
         }
     }
     form_actions(editor, cancel, &mut outcome)?;
@@ -269,11 +297,11 @@ pub(crate) fn remove_forbidden_actions(editor: &mut DocumentEditor, cancel: &Can
 }
 
 /// Removes the forbidden actions of an annotation: every action of a widget
-/// (6.4.1), the actions PDF/A forbids of any other.
-fn annotation_actions(editor: &mut DocumentEditor, item: &Object, page: usize, outcome: &mut Outcome) {
-    let Some(mut annotation) = current_dictionary(editor, item) else {
-        return;
-    };
+/// (6.4.1), the actions PDF/A forbids of any other. An annotation stored as
+/// its own object is changed there; one written inside the page's array is
+/// returned changed, for the caller to write the array.
+fn annotation_actions(editor: &mut DocumentEditor, item: &Object, page: usize, outcome: &mut Outcome) -> Option<Object> {
+    let mut annotation = current_dictionary(editor, item)?;
     let widget = annotation.get("Subtype").and_then(|o| o.as_name()) == Some("Widget");
     let mut removed = Vec::new();
     if annotation.get("A").is_some_and(|action| widget || !allowed(editor, action)) {
@@ -298,14 +326,15 @@ fn annotation_actions(editor: &mut DocumentEditor, item: &Object, page: usize, o
         }
     }
     if removed.is_empty() {
-        return;
+        return None;
     }
+    outcome.done.push((ActionType::RemovedActions, format!("Removed the {} of an annotation on page {page}", removed.join(" and "))));
     match item {
         Object::Reference(r) => {
             editor.insert_modified(r.id, Object::Dictionary(annotation));
-            outcome.done.push((ActionType::RemovedActions, format!("Removed the {} of an annotation on page {page}", removed.join(" and "))));
+            None
         },
-        _ => outcome.refused.push(format!("An annotation on page {page} is written inside the page, so its actions cannot be removed")),
+        _ => Some(Object::Dictionary(annotation)),
     }
 }
 

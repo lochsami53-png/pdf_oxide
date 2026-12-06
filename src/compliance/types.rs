@@ -291,6 +291,9 @@ pub enum ErrorCode {
     InvalidXmpProperty,
     /// The interactive form or the catalog holds a key PDF/A forbids
     InvalidForm,
+    /// A graphics rule is broken: an undefined operator, a graphics state, a
+    /// halftone, an image or a form PDF/A does not allow
+    InvalidGraphics,
     // ── end pdf_manipulator patch ──
 
     // Font errors
@@ -386,6 +389,7 @@ impl fmt::Display for ErrorCode {
             ErrorCode::InvalidXmpPacket => "XMP-006",
             ErrorCode::InvalidXmpProperty => "XMP-007",
             ErrorCode::InvalidForm => "FORM-001",
+            ErrorCode::InvalidGraphics => "GFX-001",
             // ── end pdf_manipulator patch ──
             ErrorCode::FontNotEmbedded => "FONT-001",
             ErrorCode::FontMissingTables => "FONT-002",

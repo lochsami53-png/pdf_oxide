@@ -354,37 +354,6 @@ fn font_program_fits(
 }
 // ── end pdf_manipulator patch ──
 
-// ── pdf_manipulator patch: a Default colour space covers its device colour space ──
-/// The device colour spaces a page's resources redefine with a Default colour
-/// space (`DefaultGray`, `DefaultRGB`, `DefaultCMYK`) in their `ColorSpace`
-/// dictionary. A device colour operator the page draws with one of these needs
-/// no output intent (ISO 19005-2, 6.2.4.3).
-#[derive(Default)]
-struct DefaultColourSpaces {
-    gray: bool,
-    rgb: bool,
-    cmyk: bool,
-}
-
-fn page_default_colour_spaces(document: &mut PdfDocument, page_idx: usize) -> DefaultColourSpaces {
-    let spaces = document
-        .get_page(page_idx)
-        .ok()
-        .and_then(|page| page.as_dict().and_then(|d| d.get("Resources")).cloned())
-        .and_then(|resources| document.resolve_references(&resources, 1).ok())
-        .and_then(|resources| resources.as_dict().and_then(|d| d.get("ColorSpace")).cloned())
-        .and_then(|spaces| document.resolve_references(&spaces, 1).ok());
-    let Some(Object::Dictionary(spaces)) = spaces else {
-        return DefaultColourSpaces::default();
-    };
-    DefaultColourSpaces {
-        gray: spaces.contains_key("DefaultGray"),
-        rgb: spaces.contains_key("DefaultRGB"),
-        cmyk: spaces.contains_key("DefaultCMYK"),
-    }
-}
-// ── end pdf_manipulator patch ──
-
 /// Validate color space requirements.
 pub fn validate_colors(
     document: &mut PdfDocument,
@@ -396,7 +365,7 @@ pub fn validate_colors(
     // ── end pdf_manipulator patch ──
 }
 
-// ── pdf_manipulator patch: a cancel stops the walk before the next page and polls its operators ──
+// ── pdf_manipulator patch: one walk over what every page draws serves the graphics rules, and a cancel stops it ──
 /// [`validate_colors`] that stops with the cancelled error once `cancel`
 /// reports cancelled.
 pub fn validate_colors_cancellable(
@@ -405,63 +374,22 @@ pub fn validate_colors_cancellable(
     result: &mut ValidationResult,
     cancel: &crate::cancel::CancelCheck,
 ) -> Result<()> {
-    // ── end pdf_manipulator patch ──
-    // Check for output intent
-    let catalog_dict = match get_catalog_dict(document)? {
-        Some(d) => d,
-        None => return Ok(()),
-    };
-
-    let has_output_intent = catalog_dict.contains_key("OutputIntents");
-
-    if !has_output_intent {
-        // Without output intent, device colors may not be allowed
-        result.add_warning(ComplianceWarning::new(
-            WarningCode::MissingRecommendedMetadata,
-            "No output intent specified; device-dependent colors may cause issues",
-        ));
-    }
-
-    // Validate color spaces in content streams
-    let page_count = document.page_count()?;
-    for page_idx in 0..page_count {
-        // ── pdf_manipulator patch: the page's operators are read as its content is decoded; a Default colour space covers its device colour space (ISO 19005-2, 6.2.4.3) ──
-        cancel.check()?;
-        let defaults = page_default_colour_spaces(document, page_idx);
-        let operators = match document.page_operators(page_idx) {
-            Ok(ops) => ops.with_cancel(cancel.clone()),
-            Err(_) => continue,
+    use crate::host::pdfa_graphics::IssueKind;
+    for issue in crate::host::pdfa_graphics::check(document, cancel)? {
+        let code = match issue.kind {
+            IssueKind::DeviceColour => ErrorCode::DeviceColorWithoutIntent,
+            IssueKind::MissingIntent => ErrorCode::MissingOutputIntent,
+            IssueKind::Profile => ErrorCode::InvalidIccProfile,
+            IssueKind::Graphics => ErrorCode::InvalidGraphics,
+            IssueKind::Image => ErrorCode::InvalidImageColorSpace,
+            IssueKind::PostScript => ErrorCode::PostScriptNotAllowed,
+            IssueKind::Reference => ErrorCode::ReferenceXObjectNotAllowed,
         };
-
-        for op in operators.flatten() {
-            let op = &op;
-            use crate::content::operators::Operator;
-            let uses_device_color = match op {
-                Operator::SetFillRgb { .. } | Operator::SetStrokeRgb { .. } => !defaults.rgb,
-                Operator::SetFillCmyk { .. } | Operator::SetStrokeCmyk { .. } => !defaults.cmyk,
-                Operator::SetFillGray { .. } | Operator::SetStrokeGray { .. } => !defaults.gray,
-                _ => false,
-            };
-            // ── end pdf_manipulator patch ──
-
-            if uses_device_color && !has_output_intent {
-                result.add_error(
-                    ComplianceError::new(
-                        ErrorCode::DeviceColorWithoutIntent,
-                        format!(
-                            "Page {} uses device-dependent color operators without /OutputIntents",
-                            page_idx + 1
-                        ),
-                    )
-                    .with_clause("6.2.3"),
-                );
-                break; // One error per page is enough
-            }
-        }
+        result.add_error(ComplianceError::new(code, issue.message).with_clause(issue.clause));
     }
-
     Ok(())
 }
+// ── end pdf_manipulator patch ──
 
 // ── pdf_manipulator patch: a rule for the trailer file identifier ──
 /// Validate the file identifier: the trailer's `/ID` must be two non-empty

@@ -214,6 +214,8 @@ pub enum ActionType {
     RemovedActions,
     /// Rewrote the PDF/A identification to the level converted to.
     RewrotePdfaIdentification,
+    /// Removed or reset what a graphics rule of PDF/A forbids in a dictionary.
+    FixedGraphics,
     // ── end pdf_manipulator patch ──
     /// Added document language.
     AddedLanguage,
@@ -343,7 +345,6 @@ impl PdfAConverter {
                     | ErrorCode::MissingPdfaIdentification
                     | ErrorCode::XmpExtensionSchemaMissing
                     | ErrorCode::MissingOutputIntent
-                    | ErrorCode::DeviceColorWithoutIntent
             )
         };
         // The codes the contents draw with each font object, read when the
@@ -377,9 +378,7 @@ impl PdfAConverter {
             // explicit RGB/CMYK operators, but many PDFs embed colour via images or
             // external graphics states that our content parser doesn't inspect.
             // Call add_output_intent always; it no-ops if OutputIntents already exists.
-            if !applied.contains(&ErrorCode::MissingOutputIntent)
-                && !applied.contains(&ErrorCode::DeviceColorWithoutIntent)
-            {
+            if !applied.contains(&ErrorCode::MissingOutputIntent) {
                 self.add_output_intent(editor, &mut result)?;
             }
         }
@@ -454,9 +453,11 @@ impl PdfAConverter {
             ErrorCode::MissingOutputIntent => {
                 self.add_output_intent(editor, result)?;
             },
+            // ── pdf_manipulator patch: the output intent added covers only the device colour spaces of its own profile ──
             ErrorCode::DeviceColorWithoutIntent => {
-                self.add_output_intent(editor, result)?;
+                self.check_device_colours_covered(editor, result)?;
             },
+            // ── end pdf_manipulator patch ──
             ErrorCode::JavaScriptNotAllowed => {
                 if self.config.remove_javascript {
                     self.remove_javascript(editor, result)?;
@@ -545,6 +546,9 @@ impl PdfAConverter {
             ErrorCode::InvalidForm => {
                 let outcome = crate::host::pdfa_fixes::fix_form(editor);
                 Self::record(outcome, ErrorCode::InvalidForm, result);
+            },
+            ErrorCode::InvalidGraphics => {
+                self.fix_graphics(editor, result)?;
             },
             // ── end pdf_manipulator patch ──
             // Errors that cannot be automatically fixed
@@ -1517,6 +1521,58 @@ impl PdfAConverter {
         ));
         Ok(())
     }
+
+    // ── pdf_manipulator patch: a device colour space is fixed only by an output intent of its own space ──
+    /// Device colours need an output intent of their space, and an intent the
+    /// document has already is not replaced. The one the conversion adds holds
+    /// the configured profile (sRGB by default), so a device space of another
+    /// colour space stays an error and the file stays unmarked: converting the
+    /// colours would change the content.
+    fn check_device_colours_covered(&self, editor: &mut DocumentEditor, result: &mut ConversionResult) -> Result<()> {
+        use crate::host::pdfa_graphics::{check, IssueKind};
+        let has_intent = load_catalog_for_edit(editor)?.contains_key("OutputIntents");
+        let added = self.config.icc_profile.as_deref().map_or(3, icc_channel_count);
+        for issue in check(editor.source_mut(), &self.cancel)? {
+            if issue.kind != IssueKind::DeviceColour {
+                continue;
+            }
+            let covered = !has_intent
+                && match issue.device {
+                    Some("DeviceCMYK") => added == 4,
+                    Some("DeviceRGB") => added == 3,
+                    _ => true,
+                };
+            if !covered {
+                result.add_error(ConversionError::new(ErrorCode::DeviceColorWithoutIntent, issue.message));
+            }
+        }
+        Ok(())
+    }
+    // ── end pdf_manipulator patch ──
+
+    // ── pdf_manipulator patch: what graphics rules forbid in a dictionary is removed or reset ──
+    /// Applies the fixes of the graphics rules (`host::pdfa_graphics`): the
+    /// keys PDF/A forbids in a graphics state, a halftone, an image or a form
+    /// are removed, an intent that is none is reset. A rule broken in a content
+    /// stream or in the data of an image has no fix, so it is an error and the
+    /// file is not marked.
+    fn fix_graphics(&self, editor: &mut DocumentEditor, result: &mut ConversionResult) -> Result<()> {
+        use crate::host::pdfa_graphics::{apply, check, IssueKind};
+        for issue in check(editor.source_mut(), &self.cancel)? {
+            if issue.kind != IssueKind::Graphics {
+                continue;
+            }
+            match &issue.patch {
+                Some(patch) if apply(editor, patch) => result.add_action(
+                    ConversionAction::new(ActionType::FixedGraphics, issue.message.clone())
+                        .with_fixed_error(ErrorCode::InvalidGraphics),
+                ),
+                _ => result.add_error(ConversionError::new(ErrorCode::InvalidGraphics, issue.message)),
+            }
+        }
+        Ok(())
+    }
+    // ── end pdf_manipulator patch ──
 
     // ── pdf_manipulator patch: a PDF/A identification of another level is rewritten ──
     /// Rewrites the PDF/A identification of the metadata to the level of the

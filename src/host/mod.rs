@@ -56,6 +56,8 @@ pub(crate) mod pdfa_checks;
 #[cfg(feature = "pdfa")]
 pub(crate) mod pdfa_fixes;
 #[cfg(feature = "pdfa")]
+pub(crate) mod pdfa_graphics;
+#[cfg(feature = "pdfa")]
 pub(crate) mod pdfa_rules;
 #[cfg(feature = "pdfa")]
 pub(crate) mod xmp_identification;
