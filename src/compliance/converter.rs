@@ -189,6 +189,10 @@ pub enum ActionType {
     AddedXmpMetadata,
     /// Added PDF/A identification to XMP.
     AddedPdfaIdentification,
+    // ── pdf_manipulator patch: a PDF/UA identification in the packet is described by its extension schema ──
+    /// Described the PDF/UA identification schema in XMP.
+    AddedXmpExtensionSchema,
+    // ── end pdf_manipulator patch ──
     /// Embedded a font.
     EmbeddedFont,
     /// Added output intent.
@@ -331,6 +335,7 @@ impl PdfAConverter {
                 code,
                 ErrorCode::MissingXmpMetadata
                     | ErrorCode::MissingPdfaIdentification
+                    | ErrorCode::XmpExtensionSchemaMissing
                     | ErrorCode::MissingOutputIntent
                     | ErrorCode::DeviceColorWithoutIntent
             )
@@ -412,10 +417,18 @@ impl PdfAConverter {
     ) -> Result<()> {
         // FontNotEmbedded is location-specific (each font is a separate error);
         // all other codes are document-level and only need to be applied once.
-        if error.code != ErrorCode::FontNotEmbedded && !applied.insert(error.code) {
+        // ── pdf_manipulator patch: an extension schema is fixed per prefix ──
+        let per_location = matches!(error.code, ErrorCode::FontNotEmbedded | ErrorCode::XmpExtensionSchemaMissing);
+        if !per_location && !applied.insert(error.code) {
             return Ok(());
         }
+        // ── end pdf_manipulator patch ──
         match error.code {
+            // ── pdf_manipulator patch: an extension schema is fixed per prefix ──
+            ErrorCode::XmpExtensionSchemaMissing => {
+                self.describe_xmp_schema(editor, error, result)?;
+            },
+            // ── end pdf_manipulator patch ──
             ErrorCode::MissingXmpMetadata => {
                 self.add_xmp_metadata(editor, result)?;
             },
@@ -614,7 +627,7 @@ impl PdfAConverter {
         };
         let block = pdfaid_block(self.level.xmp_part(), self.level.xmp_conformance());
         // No RDF root to splice into: rebuild the packet from scratch.
-        let Some(patched_bytes) = splice_before_rdf_close(&stream_dict, &body, block.as_bytes())? else {
+        let Spliced::Patched(patched_bytes) = splice_before_rdf_close(&stream_dict, &body, Some(&block))? else {
             return self.add_xmp_metadata(editor, result);
         };
         // ── end pdf_manipulator patch ──
@@ -643,6 +656,64 @@ impl PdfAConverter {
         );
         Ok(())
     }
+
+    // ── pdf_manipulator patch: the PDF/UA identification in a packet is described by its extension schema ──
+    /// Writes the extension schema of the XMP properties `error` names into the
+    /// packet when it is the PDF/UA identification schema; the schema of any
+    /// other prefix is not known here, so the error is left unfixed.
+    fn describe_xmp_schema(
+        &self,
+        editor: &mut DocumentEditor,
+        error: &ComplianceError,
+        result: &mut ConversionResult,
+    ) -> Result<()> {
+        let unfixed = |result: &mut ConversionResult| {
+            result.add_error(ConversionError::new(
+                error.code,
+                format!("Cannot automatically fix: {}", error.message),
+            ));
+        };
+        if error.location.as_deref() != Some(crate::host::xmp_schemas::PDFUA_NAMESPACE) {
+            unfixed(result);
+            return Ok(());
+        }
+        let catalog = load_catalog_for_edit(editor)?;
+        let Some(metadata_ref) = catalog.get("Metadata").and_then(|o| o.as_reference()) else {
+            unfixed(result);
+            return Ok(());
+        };
+        // Prefer a version already staged in this conversion run.
+        let current = editor
+            .get_modified(metadata_ref.id)
+            .cloned()
+            .or_else(|| editor.source().load_object(metadata_ref).ok());
+        let Some(Object::Stream { dict: mut stream_dict, body }) = current else {
+            unfixed(result);
+            return Ok(());
+        };
+        let patched_bytes = match splice_before_rdf_close(&stream_dict, &body, None)? {
+            Spliced::Patched(bytes) => bytes,
+            Spliced::Unchanged => return Ok(()),
+            Spliced::Unreadable => {
+                unfixed(result);
+                return Ok(());
+            },
+        };
+        stream_dict.insert("Length".to_string(), Object::Integer(patched_bytes.len() as i64));
+        // Remove any compression filter — PDF/A requires plaintext XMP.
+        stream_dict.remove("Filter");
+        stream_dict.remove("DecodeParms");
+        editor.insert_modified(metadata_ref.id, Object::stream(stream_dict, patched_bytes));
+        result.add_action(
+            ConversionAction::new(
+                ActionType::AddedXmpExtensionSchema,
+                "Described the PDF/UA identification schema in the XMP metadata",
+            )
+            .with_fixed_error(ErrorCode::XmpExtensionSchemaMissing),
+        );
+        Ok(())
+    }
+    // ── end pdf_manipulator patch ──
 
     /// Embed a missing font by loading it from the system font database.
     ///
@@ -1923,23 +1994,41 @@ impl<R: std::io::Read> std::io::Read for Counted<R> {
     }
 }
 
-/// The decoded packet of the metadata stream `dict`/`body` with `block` ahead
-/// of its last `</rdf:RDF>` end tag, and nothing else changed. The packet is
-/// read twice as the stream decodes: once as XML events, as
-/// `extractors::xmp` reads it, for where that end tag begins and how long the
-/// packet is; once to copy it around the block into a buffer of exactly the
-/// patched size. `None` when the packet has no such end tag or cannot be read.
+/// What [`splice_before_rdf_close`] made of a packet.
+enum Spliced {
+    /// The packet has no `</rdf:RDF>` end tag or cannot be read.
+    Unreadable,
+    /// The packet already holds everything that was to be added.
+    Unchanged,
+    /// The packet with the blocks added.
+    Patched(bytes::Bytes),
+}
+
+/// The decoded packet of the metadata stream `dict`/`body` with the
+/// identification `block`, when one is given, and the PDF/UA extension schema,
+/// when the packet uses PDF/UA identification properties and does not describe
+/// them, ahead of its last `</rdf:RDF>` end tag, and nothing else changed. The
+/// packet is read three times as the stream decodes: by `extractors::xmp`, for
+/// the namespaces it uses and describes; as XML events, for where that end tag
+/// begins and how long the packet is; and once to copy it around the blocks
+/// into a buffer of exactly the patched size.
 fn splice_before_rdf_close(
     dict: &std::collections::HashMap<String, Object>,
     body: &crate::object::StreamBody,
-    block: &[u8],
-) -> Result<Option<bytes::Bytes>> {
+    identification: Option<&str>,
+) -> Result<Spliced> {
     use crate::error::Error;
+    use crate::extractors::xmp::XmpExtractor;
+    use crate::host::xmp_schemas::{pdfua_extension_block, PDFUA_NAMESPACE};
     use quick_xml::events::Event;
     use std::io::Read;
 
     let open = || crate::decoders::stream::reader_in(dict, body.origin(), || body.raw_reader());
-    let Ok(decoded) = open() else { return Ok(None) };
+    let Ok(decoded) = open() else { return Ok(Spliced::Unreadable) };
+    let Some(packet) = XmpExtractor::read_packet(std::io::BufReader::with_capacity(64 * 1024, decoded)) else {
+        return Ok(Spliced::Unreadable);
+    };
+    let Ok(decoded) = open() else { return Ok(Spliced::Unreadable) };
     let counted = Counted { inner: decoded, bytes: 0 };
     let mut reader = quick_xml::Reader::from_reader(std::io::BufReader::with_capacity(64 * 1024, counted));
     let mut event = Vec::new();
@@ -1953,11 +2042,20 @@ fn splice_before_rdf_close(
             Ok(_) => {},
         }
     }
-    let Some(close) = close else { return Ok(None) };
+    let Some(close) = close else { return Ok(Spliced::Unreadable) };
     drop(event);
+    let mut block = identification.unwrap_or_default().to_string();
+    if packet.property_namespaces.contains_key(PDFUA_NAMESPACE) && !packet.extension_namespaces.contains(PDFUA_NAMESPACE)
+    {
+        block.push_str(&pdfua_extension_block());
+    }
+    if block.is_empty() {
+        return Ok(Spliced::Unchanged);
+    }
+    let block = block.as_bytes();
     let mut rest = reader.into_inner();
     if std::io::copy(&mut rest, &mut std::io::sink()).is_err() {
-        return Ok(None);
+        return Ok(Spliced::Unreadable);
     }
     let size = usize::try_from(rest.get_ref().bytes)
         .ok()
@@ -1967,12 +2065,15 @@ fn splice_before_rdf_close(
     patched
         .try_reserve_exact(size)
         .map_err(|_| Error::Decode(format!("Unable to allocate {size} bytes for the XMP packet")))?;
-    let Ok(mut decoded) = open() else { return Ok(None) };
+    let Ok(mut decoded) = open() else { return Ok(Spliced::Unreadable) };
     let copied = std::io::copy(&mut decoded.by_ref().take(close), &mut patched).and_then(|_| {
         patched.extend_from_slice(block);
         std::io::copy(&mut decoded, &mut patched)
     });
-    Ok(copied.is_ok().then(|| bytes::Bytes::from(patched)))
+    Ok(match copied {
+        Ok(_) => Spliced::Patched(bytes::Bytes::from(patched)),
+        Err(_) => Spliced::Unreadable,
+    })
 }
 // ── end pdf_manipulator patch ──
 

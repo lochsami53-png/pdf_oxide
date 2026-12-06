@@ -70,6 +70,15 @@ pub struct XmpMetadata {
     /// Custom properties (namespace:property -> value)
     pub custom: HashMap<String, String>,
 
+    // ── pdf_manipulator patch: schemas are told apart by namespace, never by prefix ──
+    /// The namespace of every property the packet uses, element or attribute,
+    /// with the first prefix that carried it.
+    pub property_namespaces: HashMap<String, String>,
+    /// The namespaces the packet's extension schemas describe
+    /// (`pdfaSchema:namespaceURI`).
+    pub extension_namespaces: std::collections::HashSet<String>,
+    // ── end pdf_manipulator patch ──
+
     /// Raw XMP packet (the original XML)
     // ── pdf_manipulator patch: a packet read from a document is parsed as events, not kept ──
     /// Set by [`XmpExtractor::parse_xmp`], which is handed the packet whole;
@@ -146,6 +155,83 @@ impl XmpMetadata {
         self
     }
 }
+
+// ── pdf_manipulator patch: schemas are told apart by namespace, never by prefix ──
+/// The `xmlns` bindings of one element: prefix and namespace, the default
+/// namespace under the empty prefix.
+type Scope = Vec<(String, String)>;
+
+fn namespace_bindings(element: &quick_xml::events::BytesStart) -> Scope {
+    element
+        .attributes()
+        .flatten()
+        .filter_map(|attribute| {
+            let key = attribute.key.as_ref();
+            let prefix = if key == "xmlns" { "" } else { key.strip_prefix("xmlns:")? };
+            Some((prefix.to_string(), attribute.value.to_string()))
+        })
+        .collect()
+}
+
+/// The namespace `prefix` is bound to: the element's own bindings first, then
+/// those of the open elements, innermost first.
+fn namespace_of<'a>(prefix: &str, own: &'a Scope, open: &'a [Scope]) -> Option<&'a str> {
+    own.iter()
+        .rev()
+        .chain(open.iter().rev().flat_map(|scope| scope.iter().rev()))
+        .find(|(bound, _)| bound == prefix)
+        .map(|(_, namespace)| namespace.as_str())
+}
+
+/// Whether `name` is the `namespaceURI` field of an extension schema.
+fn is_extension_namespace_field(name: &str, own: &Scope, open: &[Scope]) -> bool {
+    name.split_once(':').is_some_and(|(prefix, local)| {
+        local == "namespaceURI"
+            && namespace_of(prefix, own, open) == Some(crate::host::xmp_schemas::PDFA_SCHEMA_NAMESPACE)
+    })
+}
+
+/// Records the namespace of the element `name` and of each of its prefixed
+/// attributes, and the namespace an extension schema names by `rdf:resource`.
+/// The packet's own vocabulary (RDF, the XMP wrapper, `xml:`) is not a schema.
+fn note_namespaces(
+    element: &quick_xml::events::BytesStart,
+    name: &str,
+    own: &Scope,
+    open: &[Scope],
+    metadata: &mut XmpMetadata,
+) {
+    use crate::host::xmp_schemas::{RDF_NAMESPACE, WRAPPER_NAMESPACE};
+    let mut record = |prefix: &str| {
+        if let Some(namespace) = namespace_of(prefix, own, open) {
+            if namespace != RDF_NAMESPACE && namespace != WRAPPER_NAMESPACE {
+                metadata
+                    .property_namespaces
+                    .entry(namespace.to_string())
+                    .or_insert_with(|| prefix.to_string());
+            }
+        }
+    };
+    record(name.split_once(':').map_or("", |(prefix, _)| prefix));
+    for attribute in element.attributes().flatten() {
+        if let Some((prefix, _)) = attribute.key.as_ref().split_once(':') {
+            if prefix != "xmlns" {
+                record(prefix);
+            }
+        }
+    }
+    if is_extension_namespace_field(name, own, open) {
+        for attribute in element.attributes().flatten() {
+            let resource = attribute.key.as_ref().split_once(':').is_some_and(|(prefix, local)| {
+                local == "resource" && namespace_of(prefix, own, open) == Some(RDF_NAMESPACE)
+            });
+            if resource {
+                metadata.extension_namespaces.insert(attribute.value.to_string());
+            }
+        }
+    }
+}
+// ── end pdf_manipulator patch ──
 
 /// XMP metadata extractor.
 pub struct XmpExtractor;
@@ -230,6 +316,8 @@ impl XmpExtractor {
 
         // Stack to track element hierarchy
         let mut element_stack: Vec<String> = Vec::new();
+        // The `xmlns` bindings of each open element, in step with `element_stack`.
+        let mut scopes: Vec<Scope> = Vec::new();
         let mut root_seen = false;
         let mut buf = Vec::new();
 
@@ -241,15 +329,27 @@ impl XmpExtractor {
                     if element_stack.is_empty() && (name == "x:xmpmeta" || name == "rdf:RDF") {
                         root_seen = true;
                     }
+                    let own = namespace_bindings(&e);
+                    note_namespaces(&e, &name, &own, &scopes, metadata);
+                    scopes.push(own);
                     element_stack.push(name);
                 },
-                Ok(Event::Empty(_)) => {
+                Ok(Event::Empty(e)) => {
                     // Empty elements don't have text content
+                    let name = e.name().as_ref().to_string();
+                    note_namespaces(&e, &name, &namespace_bindings(&e), &scopes, metadata);
                 },
                 Ok(Event::Text(e)) => {
                     let text = e.xml11_content().trim().to_string();
                     if text.is_empty() {
                         continue;
+                    }
+
+                    if element_stack
+                        .last()
+                        .is_some_and(|name| is_extension_namespace_field(name, &Scope::new(), &scopes))
+                    {
+                        metadata.extension_namespaces.insert(text.clone());
                     }
 
                     // Find the relevant property element (skip rdf:li, rdf:Seq, rdf:Bag, rdf:Alt)
@@ -321,6 +421,7 @@ impl XmpExtractor {
                 },
                 Ok(Event::End(_)) => {
                     element_stack.pop();
+                    scopes.pop();
                     if root_seen && element_stack.is_empty() {
                         break;
                     }
@@ -335,6 +436,13 @@ impl XmpExtractor {
         }
 
         root_seen
+    }
+
+    /// The properties of the packet `reader` yields, read as [`extract`](Self::extract)
+    /// reads a document's; `None` when it has no `x:xmpmeta` or `rdf:RDF` root.
+    pub(crate) fn read_packet<R: std::io::BufRead>(reader: R) -> Option<XmpMetadata> {
+        let mut metadata = XmpMetadata::new();
+        Self::read_properties(Reader::from_reader(reader), &mut metadata).then_some(metadata)
     }
     // ── end pdf_manipulator patch ──
 

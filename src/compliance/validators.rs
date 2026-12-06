@@ -99,6 +99,33 @@ pub fn validate_xmp_metadata(
             if let (Some(p), Some(c)) = (part, conformance) {
                 result.detected_level = PdfALevel::from_xmp(p, c);
             }
+
+            // ── pdf_manipulator patch: PDF/A-2 and -3 describe every non-predefined XMP property ──
+            if level.xmp_part() != "1" {
+                let mut undeclared: Vec<(&String, &String)> = xmp
+                    .property_namespaces
+                    .iter()
+                    .filter(|(namespace, _)| {
+                        !crate::host::xmp_schemas::PREDEFINED_NAMESPACES.contains(&namespace.as_str())
+                            && !xmp.extension_namespaces.contains(*namespace)
+                    })
+                    .collect();
+                undeclared.sort_unstable();
+                for (namespace, prefix) in undeclared {
+                    result.add_error(
+                        ComplianceError::new(
+                            ErrorCode::XmpExtensionSchemaMissing,
+                            format!(
+                                "XMP properties in namespace '{}' (prefix '{}') are not described by an extension schema",
+                                namespace, prefix
+                            ),
+                        )
+                        .with_clause("6.6.2.3.1")
+                        .with_location(namespace),
+                    );
+                }
+            }
+            // ── end pdf_manipulator patch ──
         },
         Ok(None) => {
             result.add_error(

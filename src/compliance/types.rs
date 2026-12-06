@@ -281,6 +281,10 @@ pub enum ErrorCode {
     InvalidPdfaIdentification,
     /// XMP metadata not synchronized with document info
     XmpMetadataMismatch,
+    // ── pdf_manipulator patch: PDF/A-2 and -3 describe every non-predefined XMP property ──
+    /// An XMP property whose schema is neither predefined nor described by an extension schema
+    XmpExtensionSchemaMissing,
+    // ── end pdf_manipulator patch ──
 
     // Font errors
     /// Font not embedded
@@ -370,6 +374,9 @@ impl fmt::Display for ErrorCode {
             ErrorCode::MissingPdfaIdentification => "XMP-002",
             ErrorCode::InvalidPdfaIdentification => "XMP-003",
             ErrorCode::XmpMetadataMismatch => "XMP-004",
+            // ── pdf_manipulator patch: PDF/A-2 and -3 describe every non-predefined XMP property ──
+            ErrorCode::XmpExtensionSchemaMissing => "XMP-005",
+            // ── end pdf_manipulator patch ──
             ErrorCode::FontNotEmbedded => "FONT-001",
             ErrorCode::FontMissingTables => "FONT-002",
             ErrorCode::FontInvalidEncoding => "FONT-003",

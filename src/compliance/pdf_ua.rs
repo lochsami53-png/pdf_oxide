@@ -628,6 +628,14 @@ impl PdfUaValidator {
             false
         };
 
+        // ── pdf_manipulator patch: the title may be in the XMP metadata alone, which PDF/UA-1 asks for ──
+        let has_title = has_title
+            || matches!(
+                crate::extractors::xmp::XmpExtractor::extract(document),
+                Ok(Some(xmp)) if xmp.dc_title.as_deref().is_some_and(|title| !title.is_empty())
+            );
+        // ── end pdf_manipulator patch ──
+
         if !has_title {
             result.add_error(
                 UaComplianceError::new(

@@ -50,6 +50,7 @@ pub mod cpu_clock;
 pub mod positioned_write;
 pub mod text_string;
 pub(crate) mod file_id;
+pub(crate) mod xmp_schemas;
 pub(crate) mod page_resources;
 pub mod font_optimizer;
 pub(crate) mod font_budget;
