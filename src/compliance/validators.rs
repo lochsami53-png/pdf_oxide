@@ -56,10 +56,28 @@ pub fn validate_xmp_metadata(
     }
 
     // Parse XMP metadata and check for PDF/A identification
-    match crate::extractors::xmp::XmpExtractor::extract(document) {
+    // ── pdf_manipulator patch: the properties are read as trees for the schema rules, the first of each name of the identification kept ──
+    use crate::extractors::xmp::XmpExtractor;
+    use crate::host::xmp_schemas::PDFA_ID_NAMESPACE;
+    let mut identification: Vec<crate::host::xmp_tree::XmpNode> = Vec::new();
+    let extracted = XmpExtractor::extract_with_tree(document, &mut |property| {
+        if property.namespace == PDFA_ID_NAMESPACE && !identification.iter().any(|kept| kept.name == property.name) {
+            identification.push(property);
+        }
+    });
+    match extracted {
+        // ── end pdf_manipulator patch ──
         Ok(Some(xmp)) => {
-            let part = xmp.custom.get("pdfaid:part");
-            let conformance = xmp.custom.get("pdfaid:conformance");
+            // ── pdf_manipulator patch: the identification is told by its namespace, not by its prefix ──
+            let identified = |name: &str| {
+                identification
+                    .iter()
+                    .find(|property| property.name == name)
+                    .map(|property| property.value.clone())
+            };
+            let part = identified("part");
+            let conformance = identified("conformance");
+            // ── end pdf_manipulator patch ──
 
             if part.is_none() {
                 result.add_error(
@@ -81,48 +99,31 @@ pub fn validate_xmp_metadata(
                 );
             }
 
-            // Validate part matches declared level
-            if let Some(part_val) = part {
-                let expected_part = level.xmp_part();
-                if part_val != expected_part {
-                    result.add_warning(ComplianceWarning::new(
-                        WarningCode::MissingRecommendedMetadata,
-                        format!(
-                            "XMP pdfaid:part is '{}' but validating against PDF/A-{} (expected '{}')",
-                            part_val, expected_part, expected_part
-                        ),
-                    ));
-                }
-            }
-
+            // ── pdf_manipulator patch: a part other than the level's is an error of the packet check below ──
             // Store detected level
-            if let (Some(p), Some(c)) = (part, conformance) {
+            if let (Some(p), Some(c)) = (&part, &conformance) {
                 result.detected_level = PdfALevel::from_xmp(p, c);
             }
+            // ── end pdf_manipulator patch ──
 
-            // ── pdf_manipulator patch: PDF/A-2 and -3 describe every non-predefined XMP property ──
+            // ── pdf_manipulator patch: PDF/A-2 and -3 check the packet, its schemas and its properties ──
             if level.xmp_part() != "1" {
-                let mut undeclared: Vec<(&String, &String)> = xmp
-                    .property_namespaces
-                    .iter()
-                    .filter(|(namespace, _)| {
-                        !crate::host::xmp_schemas::PREDEFINED_NAMESPACES.contains(&namespace.as_str())
-                            && !xmp.extension_namespaces.contains(*namespace)
-                    })
-                    .collect();
-                undeclared.sort_unstable();
-                for (namespace, prefix) in undeclared {
-                    result.add_error(
-                        ComplianceError::new(
-                            ErrorCode::XmpExtensionSchemaMissing,
-                            format!(
-                                "XMP properties in namespace '{}' (prefix '{}') are not described by an extension schema",
-                                namespace, prefix
-                            ),
-                        )
-                        .with_clause("6.6.2.3.1")
-                        .with_location(namespace),
-                    );
+                let mut checker = crate::host::xmp_validate::Checker::new(&xmp, &identification, level.xmp_part());
+                // The second read hands over each property to be checked and let go.
+                let _ = XmpExtractor::extract_with_tree(document, &mut |property| checker.property(&property));
+                for finding in checker.finish() {
+                    use crate::host::xmp_validate::FindingKind;
+                    let code = match finding.kind {
+                        FindingKind::Packet => ErrorCode::InvalidXmpPacket,
+                        FindingKind::UndescribedNamespace => ErrorCode::XmpExtensionSchemaMissing,
+                        FindingKind::Property | FindingKind::ExtensionSchema => ErrorCode::InvalidXmpProperty,
+                        FindingKind::Identification => ErrorCode::InvalidPdfaIdentification,
+                    };
+                    let mut error = ComplianceError::new(code, finding.message).with_clause(finding.clause);
+                    if let Some(location) = finding.location {
+                        error = error.with_location(location);
+                    }
+                    result.add_error(error);
                 }
             }
             // ── end pdf_manipulator patch ──

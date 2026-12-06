@@ -548,6 +548,10 @@ impl PdfAConverter {
             | ErrorCode::ReferenceXObjectNotAllowed
             | ErrorCode::OptionalContentIssue
             | ErrorCode::InvalidPdfaIdentification
+            // ── pdf_manipulator patch: user metadata is never rewritten to pass a rule ──
+            | ErrorCode::InvalidXmpPacket
+            | ErrorCode::InvalidXmpProperty
+            // ── end pdf_manipulator patch ──
             | ErrorCode::XmpMetadataMismatch => {
                 result.add_error(ConversionError::new(
                     error.code,

@@ -2,9 +2,10 @@
 //! them and the validator that checks them.
 //!
 //! PDF/A-2 and PDF/A-3 allow an XMP property only when its schema is one of
-//! the predefined ones or an extension schema in the same packet describes it
-//! (ISO 19005-2, 6.6.2.3.1). A schema is its namespace: the prefix a packet
-//! binds to it is free, so `xap:` and `xmp:` can both name the XMP basic schema.
+//! the predefined ones (`xmp_predefined`) or an extension schema in the same
+//! packet describes it (ISO 19005-2, 6.6.2.3.1). A schema is its namespace: the
+//! prefix a packet binds to it is free, so `xap:` and `xmp:` can both name the
+//! XMP basic schema.
 
 /// The namespace of RDF, the syntax every XMP packet is written in.
 pub(crate) const RDF_NAMESPACE: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#";
@@ -20,45 +21,18 @@ pub(crate) const PDFA_SCHEMA_NAMESPACE: &str = "http://www.aiim.org/pdfa/ns/sche
 /// `namespaceURI` field names the namespace of a value type's own fields.
 pub(crate) const PDFA_TYPE_NAMESPACE: &str = "http://www.aiim.org/pdfa/ns/type#";
 
-/// The namespaces whose properties PDF/A-2 and PDF/A-3 allow without an
-/// extension schema: the schemas of ISO 19005-2 (the ones veraPDF holds as
-/// predefined), the structure types their values use, and the vocabulary of
-/// extension schemas.
-pub(crate) const PREDEFINED_NAMESPACES: &[&str] = &[
-    // Schemas
-    "http://purl.org/dc/elements/1.1/",                // dc
-    "http://ns.adobe.com/xap/1.0/",                    // xmp
-    "http://ns.adobe.com/xap/1.0/rights/",             // xmpRights
-    "http://ns.adobe.com/xap/1.0/mm/",                 // xmpMM
-    "http://ns.adobe.com/xap/1.0/bj/",                 // xmpBJ
-    "http://ns.adobe.com/pdf/1.3/",                    // pdf
-    "http://ns.adobe.com/photoshop/1.0/",              // photoshop
-    "http://ns.adobe.com/tiff/1.0/",                   // tiff
-    "http://ns.adobe.com/exif/1.0/",                   // exif
-    "http://ns.adobe.com/exif/1.0/aux/",               // aux
-    "http://ns.adobe.com/xmp/1.0/DynamicMedia/",       // xmpDM
-    "http://ns.adobe.com/camera-raw-settings/1.0/",    // crs
-    "http://www.aiim.org/pdfa/ns/id/",                 // pdfaid
-    // Structure types of property values
-    "http://ns.adobe.com/xap/1.0/sType/Dimensions#",   // stDim
-    "http://ns.adobe.com/xap/1.0/t/",                  // xmpT
-    "http://ns.adobe.com/xap/1.0/t/pg/",               // xmpTPg
-    "http://ns.adobe.com/xap/1.0/g/",                  // xmpG
-    "http://ns.adobe.com/xap/1.0/g/img/",              // xmpGImg
-    "http://ns.adobe.com/xap/1.0/sType/Font#",         // stFnt
-    "http://ns.adobe.com/xap/1.0/sType/ResourceEvent#", // stEvt
-    "http://ns.adobe.com/xap/1.0/sType/ResourceRef#",  // stRef
-    "http://ns.adobe.com/xap/1.0/sType/Version#",      // stVer
-    "http://ns.adobe.com/xap/1.0/sType/Job#",          // stJob
-    "http://ns.adobe.com/xap/1.0/sType/ManifestItem#", // stMfs
-    "http://ns.adobe.com/xmp/Identifier/qual/1.0/",    // xmpidq
-    // The vocabulary of extension schemas
-    "http://www.aiim.org/pdfa/ns/extension/",          // pdfaExtension
-    PDFA_SCHEMA_NAMESPACE,                             // pdfaSchema
-    "http://www.aiim.org/pdfa/ns/property#",           // pdfaProperty
-    PDFA_TYPE_NAMESPACE,                               // pdfaType
-    "http://www.aiim.org/pdfa/ns/field#",              // pdfaField
-];
+/// The namespace of the extension-schema container, whose `schemas` property
+/// holds the extension schemas.
+pub(crate) const PDFA_EXTENSION_NAMESPACE: &str = "http://www.aiim.org/pdfa/ns/extension/";
+
+/// The namespace of the extension-schema `property` vocabulary.
+pub(crate) const PDFA_PROPERTY_NAMESPACE: &str = "http://www.aiim.org/pdfa/ns/property#";
+
+/// The namespace of the extension-schema `field` vocabulary.
+pub(crate) const PDFA_FIELD_NAMESPACE: &str = "http://www.aiim.org/pdfa/ns/field#";
+
+/// The namespace of the PDF/A identification schema.
+pub(crate) const PDFA_ID_NAMESPACE: &str = "http://www.aiim.org/pdfa/ns/id/";
 
 /// The prefix of the PDF/UA identification schema in the block below.
 const PDFUA_PREFIX: &str = "pdfuaid";

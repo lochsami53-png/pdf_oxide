@@ -284,6 +284,11 @@ pub enum ErrorCode {
     // ── pdf_manipulator patch: PDF/A-2 and -3 describe every non-predefined XMP property ──
     /// An XMP property whose schema is neither predefined nor described by an extension schema
     XmpExtensionSchemaMissing,
+    /// The XMP packet is not well-formed or has a header attribute PDF/A forbids
+    InvalidXmpPacket,
+    /// An XMP property that its schema does not define or whose value is of the
+    /// wrong type, or an extension schema that is not written as the standard says
+    InvalidXmpProperty,
     // ── end pdf_manipulator patch ──
 
     // Font errors
@@ -376,6 +381,8 @@ impl fmt::Display for ErrorCode {
             ErrorCode::XmpMetadataMismatch => "XMP-004",
             // ── pdf_manipulator patch: PDF/A-2 and -3 describe every non-predefined XMP property ──
             ErrorCode::XmpExtensionSchemaMissing => "XMP-005",
+            ErrorCode::InvalidXmpPacket => "XMP-006",
+            ErrorCode::InvalidXmpProperty => "XMP-007",
             // ── end pdf_manipulator patch ──
             ErrorCode::FontNotEmbedded => "FONT-001",
             ErrorCode::FontMissingTables => "FONT-002",

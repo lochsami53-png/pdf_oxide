@@ -14,6 +14,9 @@
 
 use crate::document::PdfDocument;
 use crate::error::{Error, Result};
+// ── pdf_manipulator patch: the properties are also read as a tree ──
+use crate::host::xmp_tree::{TreeBuilder, XmpNode};
+// ── end pdf_manipulator patch ──
 use crate::object::Object;
 use quick_xml::events::Event;
 use quick_xml::Reader;
@@ -77,6 +80,16 @@ pub struct XmpMetadata {
     /// The namespaces the packet's extension schemas describe
     /// (`pdfaSchema:namespaceURI`).
     pub extension_namespaces: std::collections::HashSet<String>,
+    /// The `pdfaExtension:schemas` property: set only when the packet is read
+    /// for validation ([`XmpExtractor::extract_with_tree`]), which hands every
+    /// other property to its sink.
+    pub(crate) extension_schemas: Option<XmpNode>,
+    /// The text of the `xpacket` processing instruction that opens the packet,
+    /// read with [`Self::extension_schemas`].
+    pub(crate) packet_header: Option<String>,
+    /// Whether the packet is not well-formed XML, read with
+    /// [`Self::extension_schemas`].
+    pub(crate) malformed: bool,
     // ── end pdf_manipulator patch ──
 
     /// Raw XMP packet (the original XML)
@@ -335,10 +348,30 @@ fn read_attribute_properties(
             continue;
         }
         let value = attribute
-            .unescape_value()
+            .normalized_value(quick_xml::XmlVersion::Implicit1_0)
             .map_or_else(|_| attribute.value.to_string(), |value| value.into_owned());
         assign_property(metadata, key, value);
     }
+}
+// ── end pdf_manipulator patch ──
+
+// ── pdf_manipulator patch: the properties are also read as a tree ──
+/// The text a character or entity reference stands for: a character reference
+/// or one of the five entities XML predefines. `None` for any other entity,
+/// which a packet cannot define.
+fn general_reference(reference: &quick_xml::events::BytesRef) -> Option<String> {
+    if let Ok(Some(character)) = reference.resolve_char_ref() {
+        return Some(character.to_string());
+    }
+    let text = match &*reference.xml11_content() {
+        "amp" => "&",
+        "lt" => "<",
+        "gt" => ">",
+        "quot" => "\"",
+        "apos" => "'",
+        _ => return None,
+    };
+    Some(text.to_string())
 }
 // ── end pdf_manipulator patch ──
 
@@ -383,6 +416,23 @@ impl XmpExtractor {
     /// # Ok::<(), pdf_oxide::error::Error>(())
     /// ```
     pub fn extract(doc: &PdfDocument) -> Result<Option<XmpMetadata>> {
+        // ── pdf_manipulator patch: the validation reads the properties as a tree too ──
+        Self::extract_inner(doc, None)
+    }
+
+    /// [`extract`](Self::extract) with the properties also read as trees: each
+    /// one is handed to `sink` as it closes and is not kept, so the cost does
+    /// not grow with the number of properties. `extension_schemas`,
+    /// `packet_header` and `malformed` are set.
+    pub(crate) fn extract_with_tree(
+        doc: &PdfDocument,
+        sink: &mut dyn FnMut(XmpNode),
+    ) -> Result<Option<XmpMetadata>> {
+        Self::extract_inner(doc, Some(sink))
+    }
+
+    fn extract_inner(doc: &PdfDocument, tree: Option<&mut dyn FnMut(XmpNode)>) -> Result<Option<XmpMetadata>> {
+        // ── end pdf_manipulator patch ──
         // Get document catalog
         let catalog = doc.catalog()?;
         let catalog_dict = catalog
@@ -409,7 +459,7 @@ impl XmpExtractor {
         let decoded = crate::decoders::stream::reader_in(dict, body.origin(), || body.raw_reader())?;
         let reader = Reader::from_reader(std::io::BufReader::with_capacity(64 * 1024, decoded));
         let mut metadata = XmpMetadata::new();
-        if !Self::read_properties(reader, &mut metadata) {
+        if !Self::read_properties(reader, &mut metadata, tree) {
             return Ok(None);
         }
         Ok(Some(metadata))
@@ -420,8 +470,14 @@ impl XmpExtractor {
     /// Reads the XMP properties of `reader` into `metadata`, one event at a
     /// time. Returns whether an `x:xmpmeta` or `rdf:RDF` root was met; the
     /// events stop where that root closes.
-    fn read_properties<R: std::io::BufRead>(mut reader: Reader<R>, metadata: &mut XmpMetadata) -> bool {
-        reader.config_mut().trim_text(true);
+    fn read_properties<R: std::io::BufRead>(
+        mut reader: Reader<R>,
+        metadata: &mut XmpMetadata,
+        sink: Option<&mut dyn FnMut(XmpNode)>,
+    ) -> bool {
+        // A tree keeps a value as written, so its text is not trimmed here.
+        reader.config_mut().trim_text(sink.is_none());
+        let mut tree = sink.map(TreeBuilder::new);
 
         // Stack to track element hierarchy
         let mut element_stack: Vec<String> = Vec::new();
@@ -441,6 +497,9 @@ impl XmpExtractor {
                     let own = namespace_bindings(&e);
                     note_namespaces(&e, &name, &own, &scopes, metadata);
                     read_attribute_properties(&e, &name, &own, &scopes, metadata);
+                    if let Some(tree) = tree.as_mut() {
+                        tree.start(&e, &name, &|prefix| namespace_of(prefix, &own, &scopes).map(str::to_string), false);
+                    }
                     scopes.push(own);
                     element_stack.push(name);
                 },
@@ -450,8 +509,32 @@ impl XmpExtractor {
                     let own = namespace_bindings(&e);
                     note_namespaces(&e, &name, &own, &scopes, metadata);
                     read_attribute_properties(&e, &name, &own, &scopes, metadata);
+                    if let Some(tree) = tree.as_mut() {
+                        tree.start(&e, &name, &|prefix| namespace_of(prefix, &own, &scopes).map(str::to_string), true);
+                    }
+                },
+                Ok(Event::GeneralRef(e)) => {
+                    if let Some(tree) = tree.as_mut() {
+                        match general_reference(&e) {
+                            Some(text) => tree.text(&text),
+                            None => metadata.malformed = true,
+                        }
+                    }
+                },
+                Ok(Event::CData(e)) => {
+                    if let Some(tree) = tree.as_mut() {
+                        tree.text(&e.into_inner());
+                    }
+                },
+                Ok(Event::PI(e)) => {
+                    if tree.is_some() && e.target() == "xpacket" && metadata.packet_header.is_none() {
+                        metadata.packet_header = Some(e.content().to_string());
+                    }
                 },
                 Ok(Event::Text(e)) => {
+                    if let Some(tree) = tree.as_mut() {
+                        tree.text(&e.xml11_content());
+                    }
                     let text = e.xml11_content().trim().to_string();
                     if text.is_empty() {
                         continue;
@@ -476,21 +559,31 @@ impl XmpExtractor {
                     }
                 },
                 Ok(Event::End(_)) => {
+                    if let Some(tree) = tree.as_mut() {
+                        tree.end();
+                    }
                     element_stack.pop();
                     scopes.pop();
                     if root_seen && element_stack.is_empty() {
                         break;
                     }
                 },
-                Ok(Event::Eof) => break,
+                Ok(Event::Eof) => {
+                    metadata.malformed |= !element_stack.is_empty();
+                    break;
+                },
                 Err(e) => {
                     log::warn!("XMP parsing error: {:?}", e);
+                    metadata.malformed = true;
                     break;
                 },
                 _ => {},
             }
         }
 
+        if let Some(tree) = tree {
+            metadata.extension_schemas = tree.extension_schemas;
+        }
         root_seen
     }
 
@@ -498,7 +591,7 @@ impl XmpExtractor {
     /// reads a document's; `None` when it has no `x:xmpmeta` or `rdf:RDF` root.
     pub(crate) fn read_packet<R: std::io::BufRead>(reader: R) -> Option<XmpMetadata> {
         let mut metadata = XmpMetadata::new();
-        Self::read_properties(Reader::from_reader(reader), &mut metadata).then_some(metadata)
+        Self::read_properties(Reader::from_reader(reader), &mut metadata, None).then_some(metadata)
     }
     // ── end pdf_manipulator patch ──
 
@@ -526,7 +619,7 @@ impl XmpExtractor {
         metadata.raw_xml = Some(xml.to_string());
 
         // ── pdf_manipulator patch: one event loop serves the string and the reader ──
-        Self::read_properties(Reader::from_str(xmp_content), &mut metadata);
+        Self::read_properties(Reader::from_str(xmp_content), &mut metadata, None);
         // ── end pdf_manipulator patch ──
 
         Ok(Some(metadata))
