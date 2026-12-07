@@ -4425,13 +4425,13 @@ impl DocumentBuilder {
                         // An export value is a name, made from the host's text.
                         for (value, rect) in buttons {
                             group = group.add_button(
-                                crate::host::name_bytes::name_from_wire(value),
+                                crate::host::name_bytes::name_from_text(value),
                                 *rect,
                                 value.clone(),
                             );
                         }
                         if let Some(v) = selected {
-                            group = group.selected(crate::host::name_bytes::name_from_wire(v));
+                            group = group.selected(crate::host::name_bytes::name_from_text(v));
                         }
                         if meta.required {
                             group = group.required();

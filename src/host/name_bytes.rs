@@ -44,7 +44,9 @@ pub fn name_from_bytes(spelling: impl AsRef<[u8]>) -> String {
 }
 
 /// The name that holds the UTF-8 bytes of `text`, one character per byte.
-/// Use it where a name is made from text a person wrote.
+/// Use it where a name is made from text a person wrote. A name the engine
+/// itself listed and takes back (an image resource name) is not text: it is
+/// used as the string it is.
 pub fn name_from_text(text: &str) -> String {
     text.bytes().map(char::from).collect()
 }
@@ -57,22 +59,10 @@ pub fn text_from_name(name: &str) -> Option<String> {
 }
 
 /// What the host is shown of `name`: its text when its bytes are UTF-8, else
-/// its characters as they are. [`name_from_wire`] and [`name_matches`] take
-/// either form back.
+/// its characters as they are. [`name_matches`] finds a name again from
+/// either form.
 pub fn name_for_host(name: &str) -> String {
     text_from_name(name).unwrap_or_else(|| name.to_string())
-}
-
-/// The name a string from the host stands for. A string whose characters are
-/// all U+00FF or below is a name the engine listed (one character per byte)
-/// handed back, and is kept; any other string is text, and becomes the name of
-/// its UTF-8 bytes.
-pub fn name_from_wire(text: &str) -> String {
-    if text.chars().all(|c| u32::from(c) <= 0xFF) {
-        text.to_string()
-    } else {
-        name_from_text(text)
-    }
 }
 
 /// Whether the host string `text` stands for `name`: the same characters, or
@@ -129,6 +119,14 @@ mod tests {
         assert_eq!(text_from_name(&name).as_deref(), Some("\u{E9}"));
         assert_eq!(text_from_name("F\u{E9}"), None);
         assert_eq!(text_from_name("\u{4E2D}"), None);
+    }
+
+    #[test]
+    fn text_matches_a_name_by_its_characters_or_by_its_utf8_text() {
+        assert!(name_matches("\u{E9}", "\u{E9}"));
+        assert!(name_matches("\u{C3}\u{A9}", "\u{E9}"));
+        assert!(!name_matches("\u{C3}\u{A9}", "e"));
+        assert!(!name_matches("F\u{E9}", "F"));
     }
 
     #[cfg(debug_assertions)]

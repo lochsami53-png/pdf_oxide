@@ -1367,7 +1367,7 @@ pub fn edit_set_form_field_choice(editor: &mut DocumentEditor, name: &str, value
                 )));
             }
             let states = editor.field_on_states(&dict);
-            if value != "Off" && !states.iter().any(|s| s == value) {
+            if value != "Off" && !states.iter().any(|s| super::name_bytes::name_matches(s, value)) {
                 return Err(Error::InvalidOperation(format!(
                     "{value:?} is not a state of form field {name}"
                 )));
@@ -1564,7 +1564,7 @@ pub fn edit_set_form_field_appearance(
     g: f64,
     b: f64,
 ) -> Result<()> {
-    let font = super::name_bytes::escape_name(&super::name_bytes::name_from_wire(font));
+    let font = super::name_bytes::escape_name(&super::name_bytes::name_from_text(font));
     let da = format!("/{font} {font_size} Tf {r} {g} {b} rg");
     editor.set_form_field_default_appearance(name, da)
 }

@@ -2976,12 +2976,12 @@ impl DocumentEditor {
                     return sole_on_state().or_else(|| {
                         // No state dictionary to resolve against — the caller's
                         // word is all there is.
-                        available.is_empty().then(|| crate::host::name_bytes::name_from_wire(s))
+                        available.is_empty().then(|| crate::host::name_bytes::name_from_text(s))
                     });
                 }
                 // An unrecognised name: trust it only when there is no state
                 // dictionary that could have contradicted it.
-                available.is_empty().then(|| crate::host::name_bytes::name_from_wire(s))
+                available.is_empty().then(|| crate::host::name_bytes::name_from_text(s))
             },
             FormFieldValue::MultiChoice(_) => None,
         }
