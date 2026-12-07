@@ -163,7 +163,9 @@ weezl = "0.2"                                                                  #
 brotli = "9"                                                                   # Brotli compression (PDF 2.0, ISO 32000-2:2020)
 
 # Font parsing
-ttf-parser = "0.25" # TrueType/OpenType parsing: embedded-font cmap, glyph outlines, metrics, name records.
+# ── pdf_manipulator patch: local fork; a CID-keyed CFF font gives glyph widths ──
+ttf-parser = { path = "../ttf_parser" } # TrueType/OpenType parsing: embedded-font cmap, glyph outlines, metrics, name records.
+# ── end pdf_manipulator patch ──
 # Unmaintained (RUSTSEC-2026-0192); fontations (skrifa) migration is upstream-gated — rationale in osv-scanner.toml.
 subsetter = "0.2" # Binary TrueType/OpenType subsetting (Typst's; MIT/Apache). Used by writer-side
 # EmbeddedFont to shrink embedded fonts to only the glyphs actually used.
