@@ -68,7 +68,10 @@ fn handle_render_streamed(
     #[cfg(not(feature = "rendering"))]
     {
         let _ = (&mut writer, &pages, doc, cancel);
-        ResponseWriter::error("Rendering not enabled")
+        ResponseWriter::error_kind(
+            ErrorKind::Unsupported,
+            "rendering support not enabled in this build",
+        )
     }
 }
 
@@ -149,7 +152,10 @@ fn handle_extract_images_streamed(
     #[cfg(not(feature = "rendering"))]
     {
         let _ = (&mut writer, &pages, doc, cancel);
-        ResponseWriter::error("Image extraction not enabled")
+        ResponseWriter::error_kind(
+            ErrorKind::Unsupported,
+            "image extraction support not enabled in this build",
+        )
     }
 }
 
@@ -167,5 +173,63 @@ fn requested_pages(
         Ok((0..count).collect())
     } else {
         pages_of(page_indices, count)
+    }
+}
+
+#[cfg(all(test, not(feature = "rendering")))]
+mod trim_probe_tests {
+    use super::*;
+    use crate::document::PdfDocument;
+    use crate::host::dispatch::trim_probe_tests_support::minimal_pdf;
+
+    fn handle_one_request() -> Vec<u8> {
+        let mut out = vec![1u8, b'x'];
+        out.extend_from_slice(&1u16.to_le_bytes());
+        out.push(8);
+        out.extend_from_slice(b"handleId");
+        out.push(1);
+        out.extend_from_slice(&1i32.to_le_bytes());
+        out
+    }
+
+    fn answer_of(
+        handler: fn(
+            &mut EngineState,
+            &Request<'_>,
+            Option<BoxedWriter>,
+            &crate::cancel::CancelCheck,
+        ) -> Vec<u8>,
+    ) -> Vec<u8> {
+        let mut state = EngineState::new();
+        let doc = match PdfDocument::from_bytes(minimal_pdf()) {
+            Ok(doc) => doc,
+            Err(e) => panic!("minimal doc must parse: {e}"),
+        };
+        state.documents.insert(1, doc);
+        let data = handle_one_request();
+        let req = match Request::parse(&data) {
+            Ok(req) => req,
+            Err(_) => panic!("request must parse"),
+        };
+        let sink = BoxedWriter::new(std::io::sink());
+        handler(&mut state, &req, Some(sink), &crate::cancel::CancelCheck::none())
+    }
+
+    // A trimmed build must answer the render ops with the typed
+    // not-enabled error, never a generic one.
+    #[test]
+    fn render_ops_report_not_enabled_when_trimmed() {
+        for handler in [handle_render_streamed, handle_extract_images_streamed] {
+            let answer = answer_of(handler);
+            assert_eq!(answer[0], 0, "an error answer");
+            assert_eq!(answer[1], ErrorKind::Unsupported as u8, "the typed kind");
+            let mut as_request = vec![0u8];
+            as_request.extend_from_slice(&answer[2..]);
+            let message = Request::parse(&as_request)
+                .ok()
+                .and_then(|r| r.get_str("message").map(str::to_owned))
+                .unwrap_or_default();
+            assert!(message.contains("not enabled in this build"), "message: {message}");
+        }
     }
 }
