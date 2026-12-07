@@ -150,9 +150,11 @@ fn appearance_of(
     let mut bbox = [0.0, 0.0, width, height];
     let mut resources = None;
     let mut state = None;
-    if is_widget {
-        let annot_ref = annot_ref
-            .ok_or_else(|| "A widget is written inside the page, so it cannot be read to draw its appearance".to_string())?;
+    // A widget written inside the page belongs to no field (a field's list holds
+    // references only), so it has nothing to draw and keeps the empty form.
+    // A widget written inside the page belongs to no field (a field's list holds
+    // references only), so it has nothing to draw and keeps the empty form.
+    if let (true, Some(annot_ref)) = (is_widget, annot_ref) {
         let parsed = editor
             .source()
             .parse_annotation(annot_ref)
