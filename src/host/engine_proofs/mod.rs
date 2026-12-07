@@ -96,6 +96,8 @@ mod pdfa_appearances;
 mod pdfa_cff_widths;
 #[cfg(feature = "pdfa")]
 mod pdfa_claim;
+#[cfg(feature = "pdfa")]
+mod pdfa_output_intent_profile;
 #[cfg(feature = "rendering")]
 mod predictor_depths;
 #[cfg(feature = "rendering")]

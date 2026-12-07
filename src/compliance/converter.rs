@@ -1746,10 +1746,11 @@ impl PdfAConverter {
 
     /// Get the sRGB ICC profile data.
     pub fn get_srgb_icc_profile() -> &'static [u8] {
-        // ── pdf_manipulator patch: the placeholder is a real profile ──
-        // The sRGB IEC61966-2.1 profile written into the output intent.
+        // ── pdf_manipulator patch: the output intent profile has a permissive licence ──
+        // sRGB-v2-magic.icc of saucecontrol/Compact-ICC-Profiles, CC0; its
+        // checksum is pinned in the package's tool/notices/notices.toml.
+        include_bytes!("srgb_v2_magic.icc")
         // ── end pdf_manipulator patch ──
-        include_bytes!("srgb_profile_placeholder.bin")
     }
 }
 
