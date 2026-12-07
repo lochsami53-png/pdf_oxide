@@ -47,8 +47,8 @@ pub(crate) fn lexical_issues(bits: u8, place: &str) -> Vec<FileIssue> {
 /// header, the table, the spacing and line ends and a string of an object. A
 /// version of PDF 2 or later, a stream's external file, a content stream, a
 /// number, a string or a name above its limit are values, which no rewrite
-/// changes; a colorant name that is no UTF-8 is one too, since a save can only
-/// write it as other bytes, and a printer matches the name by its bytes.
+/// changes; a colorant name that is no UTF-8 is one too, since a save writes
+/// its bytes as they are, and a printer matches the name by its bytes.
 pub(crate) fn rewrite_clears(clause: &str, message: &str) -> bool {
     match clause {
         "6.1.2" => !message.contains("PDF 2"),

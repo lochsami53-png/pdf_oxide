@@ -449,21 +449,9 @@ impl ObjectSerializer {
     /// Names start with `/` and escape special characters with `#xx`.
     fn write_name<W: Write>(&self, w: &mut W, name: &str) -> std::io::Result<()> {
         write!(w, "/")?;
-        for byte in name.bytes() {
-            // ── pdf_manipulator patch: a delimiter, `#` and anything outside printable ASCII are escaped ──
-            let regular = (0x21..=0x7E).contains(&byte)
-                && !matches!(
-                    byte,
-                    b'(' | b')' | b'<' | b'>' | b'[' | b']' | b'{' | b'}' | b'/' | b'%' | b'#'
-                );
-            if regular {
-                w.write_all(&[byte])?;
-            } else {
-                write!(w, "#{:02X}", byte)?;
-            }
-            // ── end pdf_manipulator patch ──
-        }
-        Ok(())
+        // ── pdf_manipulator patch: each character is one byte; a delimiter, `#` and anything outside printable ASCII are escaped ──
+        w.write_all(crate::host::name_bytes::escape_name(name).as_bytes())
+        // ── end pdf_manipulator patch ──
     }
 
     /// Write a PDF array.

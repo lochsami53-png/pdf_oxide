@@ -151,7 +151,9 @@ impl FreeTextAnnotation {
         } else {
             "0 0 0 rg".to_string()
         };
-        self.default_appearance = format!("/{} {} Tf {}", pdf_font, size, color_spec);
+        // ── pdf_manipulator patch: a name is written through escape_name ──
+        self.default_appearance = format!("/{} {} Tf {}", crate::host::name_bytes::escape_name(&pdf_font), size, color_spec);
+        // ── end pdf_manipulator patch ──
         self
     }
 

@@ -1494,7 +1494,9 @@ impl ContentStreamBuilder {
             },
             ContentStreamOp::BeginText => write!(w, "BT"),
             ContentStreamOp::EndText => write!(w, "ET"),
-            ContentStreamOp::SetFont(name, size) => write!(w, "/{} {} Tf", name, size),
+            // ── pdf_manipulator patch: a name is written through escape_name ──
+            ContentStreamOp::SetFont(name, size) => write!(w, "/{} {} Tf", crate::host::name_bytes::escape_name(&name), size),
+            // ── end pdf_manipulator patch ──
             ContentStreamOp::MoveText(tx, ty) => write!(w, "{} {} Td", tx, ty),
             ContentStreamOp::SetTextMatrix(a, b, c, d, e, f) => {
                 write!(w, "{} {} {} {} {} {} Tm", a, b, c, d, e, f)
@@ -1567,11 +1569,15 @@ impl ContentStreamBuilder {
             ContentStreamOp::FillStroke => write!(w, "B"),
             ContentStreamOp::CloseStroke => write!(w, "s"),
             ContentStreamOp::EndPath => write!(w, "n"),
-            ContentStreamOp::PaintXObject(name) => write!(w, "/{} Do", name),
+            // ── pdf_manipulator patch: a name is written through escape_name ──
+            ContentStreamOp::PaintXObject(name) => write!(w, "/{} Do", crate::host::name_bytes::escape_name(&name)),
+            // ── end pdf_manipulator patch ──
 
             // Marked content operations
             ContentStreamOp::BeginMarkedContentDict { tag, mcid } => {
-                write!(w, "/{} <</MCID {}>> BDC", tag, mcid)
+                // ── pdf_manipulator patch: a name is written through escape_name ──
+                write!(w, "/{} <</MCID {}>> BDC", crate::host::name_bytes::escape_name(&tag), mcid)
+                // ── end pdf_manipulator patch ──
             },
             ContentStreamOp::EndMarkedContent => write!(w, "EMC"),
 
@@ -1581,9 +1587,13 @@ impl ContentStreamBuilder {
                 subtype,
             } => {
                 write!(w, "/Artifact <<")?;
-                write!(w, "/Type /{}", artifact_type)?;
+                // ── pdf_manipulator patch: a name is written through escape_name ──
+                write!(w, "/Type /{}", crate::host::name_bytes::escape_name(&artifact_type))?;
+                // ── end pdf_manipulator patch ──
                 if let Some(sub) = subtype {
-                    write!(w, " /Subtype /{}", sub)?;
+                    // ── pdf_manipulator patch: a name is written through escape_name ──
+                    write!(w, " /Subtype /{}", crate::host::name_bytes::escape_name(&sub))?;
+                    // ── end pdf_manipulator patch ──
                 }
                 write!(w, ">> BDC")
             },
@@ -1594,11 +1604,17 @@ impl ContentStreamBuilder {
             ContentStreamOp::ClipEvenOdd => write!(w, "W*"),
 
             // Extended graphics state
-            ContentStreamOp::SetExtGState(name) => write!(w, "/{} gs", name),
+            // ── pdf_manipulator patch: a name is written through escape_name ──
+            ContentStreamOp::SetExtGState(name) => write!(w, "/{} gs", crate::host::name_bytes::escape_name(&name)),
+            // ── end pdf_manipulator patch ──
 
             // Color space operations
-            ContentStreamOp::SetFillColorSpace(name) => write!(w, "/{} cs", name),
-            ContentStreamOp::SetStrokeColorSpace(name) => write!(w, "/{} CS", name),
+            // ── pdf_manipulator patch: a name is written through escape_name ──
+            ContentStreamOp::SetFillColorSpace(name) => write!(w, "/{} cs", crate::host::name_bytes::escape_name(&name)),
+            // ── end pdf_manipulator patch ──
+            // ── pdf_manipulator patch: a name is written through escape_name ──
+            ContentStreamOp::SetStrokeColorSpace(name) => write!(w, "/{} CS", crate::host::name_bytes::escape_name(&name)),
+            // ── end pdf_manipulator patch ──
             ContentStreamOp::SetFillColorN(components) => {
                 for c in components {
                     write!(w, "{} ", c)?;
@@ -1615,17 +1631,23 @@ impl ContentStreamBuilder {
                 for c in components {
                     write!(w, "{} ", c)?;
                 }
-                write!(w, "/{} scn", name)
+                // ── pdf_manipulator patch: a name is written through escape_name ──
+                write!(w, "/{} scn", crate::host::name_bytes::escape_name(&name))
+                // ── end pdf_manipulator patch ──
             },
             ContentStreamOp::SetStrokePattern(name, components) => {
                 for c in components {
                     write!(w, "{} ", c)?;
                 }
-                write!(w, "/{} SCN", name)
+                // ── pdf_manipulator patch: a name is written through escape_name ──
+                write!(w, "/{} SCN", crate::host::name_bytes::escape_name(&name))
+                // ── end pdf_manipulator patch ──
             },
 
             // Shading
-            ContentStreamOp::PaintShading(name) => write!(w, "/{} sh", name),
+            // ── pdf_manipulator patch: a name is written through escape_name ──
+            ContentStreamOp::PaintShading(name) => write!(w, "/{} sh", crate::host::name_bytes::escape_name(&name)),
+            // ── end pdf_manipulator patch ──
 
             // Additional path operations
             ContentStreamOp::CurveToV(x2, y2, x3, y3) => {

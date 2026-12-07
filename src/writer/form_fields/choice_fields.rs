@@ -259,7 +259,9 @@ impl ComboBoxWidget {
     /// Build default appearance string.
     fn build_default_appearance(&self) -> String {
         let (r, g, b) = self.text_color;
-        format!("/{} {} Tf {} {} {} rg", self.font_name, self.font_size, r, g, b)
+        // ── pdf_manipulator patch: a name is written through escape_name ──
+        format!("/{} {} Tf {} {} {} rg", crate::host::name_bytes::escape_name(&self.font_name), self.font_size, r, g, b)
+        // ── end pdf_manipulator patch ──
     }
 
     /// Build to a FormFieldEntry.
@@ -546,7 +548,9 @@ impl ListBoxWidget {
     /// Build default appearance string.
     fn build_default_appearance(&self) -> String {
         let (r, g, b) = self.text_color;
-        format!("/{} {} Tf {} {} {} rg", self.font_name, self.font_size, r, g, b)
+        // ── pdf_manipulator patch: a name is written through escape_name ──
+        format!("/{} {} Tf {} {} {} rg", crate::host::name_bytes::escape_name(&self.font_name), self.font_size, r, g, b)
+        // ── end pdf_manipulator patch ──
     }
 
     /// Build to a FormFieldEntry.

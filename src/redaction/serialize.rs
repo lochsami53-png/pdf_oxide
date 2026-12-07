@@ -95,10 +95,14 @@ pub(crate) fn serialize_operator(output: &mut Vec<u8>, op: &Operator) {
             output.extend_from_slice(format!("{:.6} i\n", tolerance).as_bytes());
         },
         Operator::SetRenderingIntent { intent } => {
-            output.extend_from_slice(format!("/{} ri\n", intent).as_bytes());
+            // ── pdf_manipulator patch: a name is written through escape_name ──
+            output.extend_from_slice(format!("/{} ri\n", crate::host::name_bytes::escape_name(&intent)).as_bytes());
+            // ── end pdf_manipulator patch ──
         },
         Operator::SetExtGState { dict_name } => {
-            output.extend_from_slice(format!("/{} gs\n", dict_name).as_bytes());
+            // ── pdf_manipulator patch: a name is written through escape_name ──
+            output.extend_from_slice(format!("/{} gs\n", crate::host::name_bytes::escape_name(&dict_name)).as_bytes());
+            // ── end pdf_manipulator patch ──
         },
 
         // Path construction
@@ -176,7 +180,9 @@ pub(crate) fn serialize_operator(output: &mut Vec<u8>, op: &Operator) {
             output.extend_from_slice(format!("{:.6} TL\n", leading).as_bytes());
         },
         Operator::Tf { font, size } => {
-            output.extend_from_slice(format!("/{} {:.6} Tf\n", font, size).as_bytes());
+            // ── pdf_manipulator patch: a name is written through escape_name ──
+            output.extend_from_slice(format!("/{} {:.6} Tf\n", crate::host::name_bytes::escape_name(&font), size).as_bytes());
+            // ── end pdf_manipulator patch ──
         },
         Operator::Tr { render } => {
             output.extend_from_slice(format!("{} Tr\n", render).as_bytes());
@@ -232,10 +238,14 @@ pub(crate) fn serialize_operator(output: &mut Vec<u8>, op: &Operator) {
 
         // Color space
         Operator::SetStrokeColorSpace { name } => {
-            output.extend_from_slice(format!("/{} CS\n", name).as_bytes());
+            // ── pdf_manipulator patch: a name is written through escape_name ──
+            output.extend_from_slice(format!("/{} CS\n", crate::host::name_bytes::escape_name(&name)).as_bytes());
+            // ── end pdf_manipulator patch ──
         },
         Operator::SetFillColorSpace { name } => {
-            output.extend_from_slice(format!("/{} cs\n", name).as_bytes());
+            // ── pdf_manipulator patch: a name is written through escape_name ──
+            output.extend_from_slice(format!("/{} cs\n", crate::host::name_bytes::escape_name(&name)).as_bytes());
+            // ── end pdf_manipulator patch ──
         },
         Operator::SetStrokeColor { components } => {
             for c in components {
@@ -254,7 +264,9 @@ pub(crate) fn serialize_operator(output: &mut Vec<u8>, op: &Operator) {
                 output.extend_from_slice(format!("{:.6} ", c).as_bytes());
             }
             if let Some(p) = name {
-                output.extend_from_slice(format!("/{} ", p).as_bytes());
+                // ── pdf_manipulator patch: a name is written through escape_name ──
+                output.extend_from_slice(format!("/{} ", crate::host::name_bytes::escape_name(&p)).as_bytes());
+                // ── end pdf_manipulator patch ──
             }
             output.extend_from_slice(b"SCN\n");
         },
@@ -263,7 +275,9 @@ pub(crate) fn serialize_operator(output: &mut Vec<u8>, op: &Operator) {
                 output.extend_from_slice(format!("{:.6} ", c).as_bytes());
             }
             if let Some(p) = name {
-                output.extend_from_slice(format!("/{} ", p).as_bytes());
+                // ── pdf_manipulator patch: a name is written through escape_name ──
+                output.extend_from_slice(format!("/{} ", crate::host::name_bytes::escape_name(&p)).as_bytes());
+                // ── end pdf_manipulator patch ──
             }
             output.extend_from_slice(b"scn\n");
         },
@@ -288,15 +302,21 @@ pub(crate) fn serialize_operator(output: &mut Vec<u8>, op: &Operator) {
 
         // XObject
         Operator::Do { name } => {
-            output.extend_from_slice(format!("/{} Do\n", name).as_bytes());
+            // ── pdf_manipulator patch: a name is written through escape_name ──
+            output.extend_from_slice(format!("/{} Do\n", crate::host::name_bytes::escape_name(&name)).as_bytes());
+            // ── end pdf_manipulator patch ──
         },
 
         // Marked content
         Operator::BeginMarkedContent { tag } => {
-            output.extend_from_slice(format!("/{} BMC\n", tag).as_bytes());
+            // ── pdf_manipulator patch: a name is written through escape_name ──
+            output.extend_from_slice(format!("/{} BMC\n", crate::host::name_bytes::escape_name(&tag)).as_bytes());
+            // ── end pdf_manipulator patch ──
         },
         Operator::BeginMarkedContentDict { tag, properties } => {
-            output.extend_from_slice(format!("/{} ", tag).as_bytes());
+            // ── pdf_manipulator patch: a name is written through escape_name ──
+            output.extend_from_slice(format!("/{} ", crate::host::name_bytes::escape_name(&tag)).as_bytes());
+            // ── end pdf_manipulator patch ──
             serialize_object(output, properties);
             output.extend_from_slice(b" BDC\n");
         },
@@ -304,7 +324,9 @@ pub(crate) fn serialize_operator(output: &mut Vec<u8>, op: &Operator) {
 
         // Shading
         Operator::PaintShading { name } => {
-            output.extend_from_slice(format!("/{} sh\n", name).as_bytes());
+            // ── pdf_manipulator patch: a name is written through escape_name ──
+            output.extend_from_slice(format!("/{} sh\n", crate::host::name_bytes::escape_name(&name)).as_bytes());
+            // ── end pdf_manipulator patch ──
         },
 
         // Inline image (BI…ID…EI)
@@ -318,7 +340,9 @@ pub(crate) fn serialize_operator(output: &mut Vec<u8>, op: &Operator) {
             keys.sort();
             for key in keys {
                 if let Some(value) = dict.get(key) {
-                    output.extend_from_slice(format!("/{} ", key).as_bytes());
+                    // ── pdf_manipulator patch: a name is written through escape_name ──
+                    output.extend_from_slice(format!("/{} ", crate::host::name_bytes::escape_name(&key)).as_bytes());
+                    // ── end pdf_manipulator patch ──
                     serialize_object(output, value);
                     output.push(b'\n');
                 }
@@ -351,7 +375,9 @@ pub(crate) fn serialize_object(output: &mut Vec<u8>, obj: &Object) {
         },
         Object::Integer(i) => output.extend_from_slice(format!("{}", i).as_bytes()),
         Object::Real(r) => output.extend_from_slice(format!("{:.6}", r).as_bytes()),
-        Object::Name(n) => output.extend_from_slice(format!("/{}", n).as_bytes()),
+        // ── pdf_manipulator patch: a name is written through escape_name ──
+        Object::Name(n) => output.extend_from_slice(format!("/{}", crate::host::name_bytes::escape_name(&n)).as_bytes()),
+        // ── end pdf_manipulator patch ──
         Object::String(s) => write_pdf_string(output, s),
         Object::Array(arr) => {
             output.push(b'[');
@@ -376,7 +402,9 @@ pub(crate) fn serialize_object(output: &mut Vec<u8>, obj: &Object) {
             keys.sort();
             for key in keys {
                 if let Some(value) = dict.get(key) {
-                    output.extend_from_slice(format!("/{} ", key).as_bytes());
+                    // ── pdf_manipulator patch: a name is written through escape_name ──
+                    output.extend_from_slice(format!("/{} ", crate::host::name_bytes::escape_name(&key)).as_bytes());
+                    // ── end pdf_manipulator patch ──
                     serialize_object(output, value);
                 }
             }

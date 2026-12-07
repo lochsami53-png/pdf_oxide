@@ -2965,8 +2965,8 @@ impl DocumentEditor {
                     return None;
                 }
                 // State names are case-sensitive; an offered name is the answer.
-                if available.iter().any(|a| a == s) {
-                    return Some(s.to_string());
+                if let Some(offered) = available.iter().find(|a| crate::host::name_bytes::name_matches(a, s)) {
+                    return Some(offered.clone());
                 }
                 let word = s.to_ascii_lowercase();
                 if matches!(word.as_str(), "off" | "no" | "false" | "0") {
@@ -2976,12 +2976,12 @@ impl DocumentEditor {
                     return sole_on_state().or_else(|| {
                         // No state dictionary to resolve against — the caller's
                         // word is all there is.
-                        available.is_empty().then(|| s.to_string())
+                        available.is_empty().then(|| crate::host::name_bytes::name_from_wire(s))
                     });
                 }
                 // An unrecognised name: trust it only when there is no state
                 // dictionary that could have contradicted it.
-                available.is_empty().then(|| s.to_string())
+                available.is_empty().then(|| crate::host::name_bytes::name_from_wire(s))
             },
             FormFieldValue::MultiChoice(_) => None,
         }
@@ -11315,7 +11315,9 @@ impl DocumentEditor {
                 },
                 Some(kind) => {
                     let (res_name, remapper) = placed.get(&kind).expect("placed font");
-                    content.push_str(&format!("/{} {} Tf\n", res_name, font_size));
+                    // ── pdf_manipulator patch: a name is written through escape_name ──
+                    content.push_str(&format!("/{} {} Tf\n", crate::host::name_bytes::escape_name(&res_name), font_size));
+                    // ── end pdf_manipulator patch ──
                     content.push('<');
                     for &orig in gids {
                         let sub = remapper.get(orig).unwrap_or(orig);
@@ -11598,7 +11600,9 @@ impl DocumentEditor {
             // ── end pdf_manipulator patch ──
 
             // Invoke the XObject
-            content.extend_from_slice(format!("/{} Do\n", xobj_name).as_bytes());
+            // ── pdf_manipulator patch: a name is written through escape_name ──
+            content.extend_from_slice(format!("/{} Do\n", crate::host::name_bytes::escape_name(&xobj_name)).as_bytes());
+            // ── end pdf_manipulator patch ──
 
             // Restore graphics state
             content.extend_from_slice(b"Q\n");

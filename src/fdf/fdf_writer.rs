@@ -102,7 +102,9 @@ impl FdfValue {
                     "/Off".to_string()
                 }
             },
-            FdfValue::Name(s) => format!("/{}", s),
+            // ── pdf_manipulator patch: a name is written through escape_name ──
+            FdfValue::Name(s) => format!("/{}", crate::host::name_bytes::escape_name(&s)),
+            // ── end pdf_manipulator patch ──
             FdfValue::Array(arr) => {
                 let items: Vec<String> = arr.iter().map(|s| encode_pdf_string(s)).collect();
                 format!("[ {} ]", items.join(" "))

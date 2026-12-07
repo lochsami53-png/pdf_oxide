@@ -94,7 +94,9 @@ impl ResourceManager {
         let resource_name = format!("F{}", id);
         self.fonts.insert(key, ObjectRef::new(id, 0));
 
-        format!("/{}", resource_name)
+        // ── pdf_manipulator patch: a name is written through escape_name ──
+        format!("/{}", crate::host::name_bytes::escape_name(&resource_name))
+        // ── end pdf_manipulator patch ──
     }
 
     /// Get a font resource name by its font name.

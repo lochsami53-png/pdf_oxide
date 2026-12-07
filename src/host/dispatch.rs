@@ -1564,6 +1564,7 @@ pub fn edit_set_form_field_appearance(
     g: f64,
     b: f64,
 ) -> Result<()> {
+    let font = super::name_bytes::escape_name(&super::name_bytes::name_from_wire(font));
     let da = format!("/{font} {font_size} Tf {r} {g} {b} rg");
     editor.set_form_field_default_appearance(name, da)
 }
@@ -2088,7 +2089,7 @@ fn generate_watermark_stream(
          BT\n/{} {:.1} Tf\n{:.2} {:.2} Td\n({}) Tj\nET\nQ\n",
         ar, ag, ab,
         cos_r, sin_r, -sin_r, cos_r, cx, cy,
-        font_res,
+        super::name_bytes::escape_name(font_res),
         font_size,
         -approx_width / 2.0, -font_size / 3.0,
         escaped,

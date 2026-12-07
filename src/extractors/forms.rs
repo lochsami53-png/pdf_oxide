@@ -608,7 +608,7 @@ impl FormExtractor {
     /// returned as `FieldValue::Name` unchanged.
     fn parse_field_value_of(obj: &Object, field_type: &FieldType, is_radio: bool) -> FieldValue {
         match obj {
-            Object::Name(name) if is_radio => FieldValue::Name(name.clone()),
+            Object::Name(name) if is_radio => FieldValue::Name(crate::host::name_bytes::name_for_host(name)),
             _ => Self::parse_field_value(obj, field_type),
         }
     }
@@ -634,10 +634,14 @@ impl FormExtractor {
                     } else if name == "No" || name == "Off" {
                         FieldValue::Boolean(false)
                     } else {
-                        FieldValue::Name(name.clone())
+                        // ── pdf_manipulator patch: a state name is shown as text when it is UTF-8 ──
+                        FieldValue::Name(crate::host::name_bytes::name_for_host(name))
+                        // ── end pdf_manipulator patch ──
                     }
                 } else {
-                    FieldValue::Name(name.clone())
+                    // ── pdf_manipulator patch: a state name is shown as text when it is UTF-8 ──
+                    FieldValue::Name(crate::host::name_bytes::name_for_host(name))
+                    // ── end pdf_manipulator patch ──
                 }
             },
             Object::Array(array) => {
@@ -646,7 +650,9 @@ impl FormExtractor {
                     .iter()
                     .filter_map(|item| match item {
                         Object::String(bytes) => Self::decode_text_string(bytes),
-                        Object::Name(name) => Some(name.clone()),
+                        // ── pdf_manipulator patch: a state name is shown as text when it is UTF-8 ──
+                        Object::Name(name) => Some(crate::host::name_bytes::name_for_host(name)),
+                        // ── end pdf_manipulator patch ──
                         _ => None,
                     })
                     .collect();

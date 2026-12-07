@@ -331,43 +331,11 @@ fn parse_hex_string(input: &[u8]) -> IResult<&[u8], Token<'_>> {
 /// assert_eq!(decode_name_escapes("Type"), "Type");
 /// assert_eq!(decode_name_escapes("A#"), "A#"); // Invalid sequence preserved
 /// ```
-pub fn decode_name_escapes(name: &str) -> String {
-    let mut result = String::with_capacity(name.len());
-    let mut chars = name.chars().peekable();
-
-    while let Some(ch) = chars.next() {
-        if ch == '#' {
-            // Try to read next two hex digits
-            let hex1 = chars.next();
-            let hex2 = chars.next();
-
-            if let (Some(h1), Some(h2)) = (hex1, hex2) {
-                // Try to parse as hex
-                let hex_str = format!("{}{}", h1, h2);
-                if let Ok(byte) = u8::from_str_radix(&hex_str, 16) {
-                    // Valid hex escape - decode it
-                    result.push(byte as char);
-                    continue;
-                }
-                // Invalid hex - treat as literal characters
-                result.push('#');
-                result.push(h1);
-                result.push(h2);
-            } else if let Some(h1) = hex1 {
-                // Only one character after # - invalid escape
-                result.push('#');
-                result.push(h1);
-            } else {
-                // # at end of string
-                result.push('#');
-            }
-        } else {
-            result.push(ch);
-        }
-    }
-
-    result
+// ── pdf_manipulator patch: a name is bytes, one character per byte ──
+pub fn decode_name_escapes(name: impl AsRef<[u8]>) -> String {
+    crate::host::name_bytes::name_from_bytes(name)
 }
+// ── end pdf_manipulator patch ──
 
 /// Parse a name starting with /.
 ///
@@ -391,15 +359,14 @@ fn parse_name(input: &[u8]) -> IResult<&[u8], Token<'_>> {
                 )
             }),
             |bytes| {
-                // Convert to str - names should be ASCII or encoded with #XX
-                let name_str = std::str::from_utf8(bytes).unwrap_or("");
-
                 // SPEC COMPLIANCE: PDF Spec ISO 32000-1:2008, Section 7.3.5
                 // requires decoding #XX escape sequences in names.
                 //
                 // Empty names (e.g., "/ ") are technically invalid per spec but
                 // we allow them in lenient mode for compatibility with malformed PDFs.
-                Token::Name(decode_name_escapes(name_str))
+                // ── pdf_manipulator patch: raw and escaped bytes read alike, no UTF-8 decode ──
+                Token::Name(decode_name_escapes(bytes))
+                // ── end pdf_manipulator patch ──
             },
         ),
     )
@@ -472,8 +439,9 @@ fn parse_bare_identifier(input: &[u8]) -> IResult<&[u8], Token<'_>> {
             nom::error::ErrorKind::TakeWhile1,
         )));
     }
-    let name = std::str::from_utf8(word).unwrap_or("");
-    Ok((rest, Token::Name(name.to_string())))
+    // ── pdf_manipulator patch: a name is bytes, one character per byte ──
+    Ok((rest, Token::Name(decode_name_escapes(word))))
+    // ── end pdf_manipulator patch ──
 }
 
 /// Parse a single PDF token (strict mode).

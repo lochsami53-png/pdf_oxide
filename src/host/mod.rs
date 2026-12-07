@@ -50,6 +50,7 @@ pub mod probe;
 pub mod cpu_clock;
 pub mod positioned_write;
 pub mod text_string;
+pub mod name_bytes;
 pub(crate) mod file_id;
 // The PDF/A rules and what the conversion does about them ship with the PDF/A feature.
 #[cfg(feature = "pdfa")]
