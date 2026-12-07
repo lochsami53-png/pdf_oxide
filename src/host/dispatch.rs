@@ -439,7 +439,10 @@ pub fn get_signatures(_doc: &mut PdfDocument) -> Result<SignaturesResult> {
         Ok(SignaturesResult { signatures })
     }
     #[cfg(not(feature = "signatures"))]
-    { Ok(SignaturesResult { signatures: vec![] }) }
+    {
+        let _ = _doc;
+        Err(Error::Unsupported("signatures support not enabled in this build".into()))
+    }
 }
 
 /// Whether the document has at least one signature and every signature
@@ -1168,7 +1171,7 @@ pub fn edit_reduce_images(
     #[cfg(not(feature = "rendering"))]
     {
         let _ = (editor, args, cancel);
-        Ok(Vec::new())
+        Err(Error::Unsupported("rendering support not enabled in this build".into()))
     }
 }
 
@@ -3132,6 +3135,68 @@ mod extract_trim_probe_tests {
             Err(e) => panic!("minimal doc must parse: {e}"),
         };
         let err = match search_text(&mut doc, "x", None, &crate::cancel::CancelCheck::none()) {
+            Ok(_) => panic!("expected not-enabled error"),
+            Err(e) => e,
+        };
+        assert!(err.to_string().contains("not enabled in this build"));
+    }
+}
+
+#[cfg(all(test, not(feature = "signatures")))]
+mod signatures_trim_probe_tests {
+    use super::*;
+
+    // A trimmed build must answer a signature read with the typed
+    // not-enabled error, never an empty answer a caller reads as "unsigned".
+    #[test]
+    fn signature_reads_report_not_enabled_when_trimmed() {
+        let mut doc = match PdfDocument::from_bytes(
+            crate::host::dispatch::trim_probe_tests_support::minimal_pdf(),
+        ) {
+            Ok(doc) => doc,
+            Err(e) => panic!("minimal doc must parse: {e}"),
+        };
+        let err = match get_signatures(&mut doc) {
+            Ok(_) => panic!("expected not-enabled error"),
+            Err(e) => e,
+        };
+        assert!(err.to_string().contains("not enabled in this build"));
+        let err = match verify_signatures(&mut doc) {
+            Ok(_) => panic!("expected not-enabled error"),
+            Err(e) => e,
+        };
+        assert!(err.to_string().contains("not enabled in this build"));
+    }
+}
+
+#[cfg(all(test, not(feature = "rendering")))]
+mod rendering_trim_probe_tests {
+    use super::*;
+
+    // A trimmed build must answer image reduction with the typed
+    // not-enabled error, never an empty report that reads as "no images".
+    #[test]
+    fn reduce_images_reports_not_enabled_when_trimmed() {
+        let mut editor = match DocumentEditor::from_bytes(
+            crate::host::dispatch::trim_probe_tests_support::minimal_pdf(),
+        ) {
+            Ok(editor) => editor,
+            Err(e) => panic!("minimal doc must parse: {e}"),
+        };
+        let args = ImagePolicyArgs {
+            color_ppi: None,
+            gray_ppi: None,
+            mono_ppi: None,
+            downsample_threshold: 1.0,
+            jpeg_quality: 85,
+            allow_lossy: false,
+            convert_cmyk_to_rgb: false,
+            min_pixels: 0,
+            min_savings: 0.0,
+            chroma: "auto".to_string(),
+            recompress_jpeg: false,
+        };
+        let err = match edit_reduce_images(&mut editor, args, &crate::cancel::CancelCheck::none()) {
             Ok(_) => panic!("expected not-enabled error"),
             Err(e) => e,
         };
