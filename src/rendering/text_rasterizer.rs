@@ -138,6 +138,27 @@ fn system_fontdb() -> std::sync::Arc<fontdb::Database> {
         .get_or_init(|| {
             let mut db = fontdb::Database::new();
             db.load_system_fonts();
+            // ── pdf_manipulator patch: Android has no fontconfig and
+            // fontdb's load_system_fonts() is a no-op there (no Android
+            // branch in fontdb 0.24.0), so without this every base-14
+            // name resolves to nothing and text pages render blank.
+            // Scan the Android system font dirs directly (Roboto, Noto)
+            // and always register the already-bundled DejaVu faces as
+            // the last-resort Latin fallback — the resolver already
+            // queries "DejaVu Sans" and the generic SansSerif family,
+            // so both paths match. DejaVu is already linked into every
+            // binary (crate::fonts::bundled), so this adds no size.
+            // ── end pdf_manipulator patch ──
+            #[cfg(target_os = "android")]
+            {
+                db.load_fonts_dir("/system/fonts");
+                db.load_fonts_dir("/product/fonts");
+                db.load_fonts_dir("/system/product/fonts");
+            }
+            db.load_font_data(crate::fonts::bundled::DEJAVU_SANS.to_vec());
+            db.load_font_data(
+                crate::fonts::bundled::DEJAVU_SANS_BOLD.to_vec(),
+            );
             // Guarantee a CJK-covering face exists no matter which fonts the
             // host has installed. Registered under its real family name
             // ("Droid Sans Fallback"), so the existing fallback resolver only
@@ -2342,6 +2363,34 @@ mod tests {
         assert!(
             query_droid_fallback(&system_fontdb()).is_some(),
             "system_fontdb must expose Droid Sans Fallback under cjk-render-fallback"
+        );
+    }
+
+    /// The process-wide system font database must always expose the
+    /// bundled DejaVu Sans faces (regular + bold), even on a host with
+    /// NO fonts installed. Android has no fontconfig and fontdb's
+    /// load_system_fonts() is a no-op there, so without the bundled
+    /// faces every base-14 name (Helvetica → Liberation Sans →
+    /// DejaVu Sans → …) resolves to nothing and text pages render
+    /// blank. Host-independent: it never consults system fonts.
+    #[test]
+    fn system_fontdb_registers_bundled_dejavu() {
+        let db = system_fontdb();
+        let query = |weight: fontdb::Weight| {
+            db.query(&fontdb::Query {
+                families: &[fontdb::Family::Name("DejaVu Sans")],
+                weight,
+                stretch: fontdb::Stretch::Normal,
+                style: fontdb::Style::Normal,
+            })
+        };
+        assert!(
+            query(fontdb::Weight::NORMAL).is_some(),
+            "system_fontdb must expose bundled DejaVu Sans"
+        );
+        assert!(
+            query(fontdb::Weight::BOLD).is_some(),
+            "system_fontdb must expose bundled DejaVu Sans Bold"
         );
     }
 
