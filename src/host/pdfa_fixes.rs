@@ -559,3 +559,53 @@ pub(crate) fn fix_embedded_files(editor: &mut DocumentEditor, cancel: &CancelChe
     }
     Ok(outcome)
 }
+
+// ── 6.1.10 of PDF/A-1: LZW ──
+
+/// Writes every LZW stream as Flate, the same bytes under another filter
+/// (ISO 19005-1, 6.1.10). A stream whose filters are more than the one LZW, one
+/// that is too large to read at once and one that does not decode are refused:
+/// the file stays unmarked.
+pub(crate) fn recode_lzw(editor: &mut DocumentEditor, cancel: &CancelCheck) -> Result<Outcome> {
+    use crate::host::deflate::{encoding, lzw_to_flate, recode, Encoding, MEMORY_STREAM};
+    use std::io::Read;
+
+    let mut outcome = Outcome::default();
+    let mut recoded = 0usize;
+    for id in editor.source_mut().all_object_ids() {
+        cancel.check()?;
+        let Some(generation) = editor.source().object_generation(id) else {
+            continue;
+        };
+        let reference = ObjectRef::new(id, generation);
+        let Some(Object::Stream { mut dict, body }) = current(editor, &Object::Reference(reference)) else {
+            continue;
+        };
+        let lzw = dict.get("Filter").map(crate::object::extract_filter_names).unwrap_or_default().iter().any(|f| f == "LZWDecode" || f == "LZW");
+        if !lzw {
+            continue;
+        }
+        let kind = encoding(&dict);
+        if !matches!(kind, Encoding::Lzw { .. }) || !matches!(body.decrypted_len(), Ok(len) if len <= MEMORY_STREAM) {
+            outcome.refused.push(format!("The stream of object {id} uses LZWDecode with other filters or is too large to be written as Flate"));
+            continue;
+        }
+        let mut raw = Vec::new();
+        let read = body.raw_reader().and_then(|reader| {
+            reader.take(MEMORY_STREAM).read_to_end(&mut raw).map_err(crate::encryption::stream::from_io)
+        });
+        let mut flate = Vec::new();
+        if read.is_err() || recode(raw.as_slice(), kind, 9, &mut flate).is_err() {
+            outcome.refused.push(format!("The LZW stream of object {id} does not decode"));
+            continue;
+        }
+        lzw_to_flate(&mut dict);
+        dict.insert("Length".to_string(), Object::Integer(flate.len() as i64));
+        editor.insert_modified(id, Object::stream(dict, flate));
+        recoded += 1;
+    }
+    if recoded > 0 {
+        outcome.done.push((ActionType::RewroteFile, format!("Wrote {recoded} LZW streams as Flate")));
+    }
+    Ok(outcome)
+}

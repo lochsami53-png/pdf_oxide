@@ -52,6 +52,8 @@ struct GState {
     overprint_mode: i64,
     /// The font the text is shown with, when the glyph rules read it.
     font: Option<std::rc::Rc<super::glyphs::FontModel>>,
+    /// The font dictionary the text is shown with.
+    font_node: Option<std::rc::Rc<Node>>,
 }
 
 /// Walks every page of the document.
@@ -64,6 +66,7 @@ pub(super) fn pages(walk: &mut Walk) -> Result<()> {
         walk.page(index, reference)?;
     }
     walk.separations();
+    walk.part1_font_listings();
     Ok(())
 }
 
@@ -108,6 +111,9 @@ impl Walk<'_> {
         }
         self.annotations(&page, &resources)?;
         let group = self.entry(&page, "Group");
+        if self.part1 && group.as_ref().is_some_and(|g| Self::name_of(g, "S").as_deref() == Some("Transparency")) {
+            self.raise(IssueKind::Graphics, "6.4", "A page has a Group entry of the type Transparency".into(), None);
+        }
         let group_space = group.as_ref().and_then(|g| self.entry(g, "CS"));
         if self.transparent {
             if let Some(space) = &group_space {
@@ -136,6 +142,11 @@ impl Walk<'_> {
             let Some(dict) = dictionary_of(&table.object).cloned() else {
                 continue;
             };
+            // PDF/A-1 judges the XObjects a content stream draws, not the ones a
+            // resource dictionary merely lists.
+            if self.part1 && kind == 2 {
+                continue;
+            }
             let mut names: Vec<String> = dict.keys().cloned().collect();
             names.sort();
             for name in names {
@@ -207,7 +218,7 @@ impl Walk<'_> {
         loop {
             // What the lexer notes of the bytes of the next operator.
             let next = operators.next();
-            for found in crate::host::pdfa_file::lexical_issues(crate::host::file_facts::take(), "a content stream") {
+            for found in crate::host::pdfa_file::lexical_issues(crate::host::file_facts::take(), "a content stream", self.part1) {
                 self.raise(IssueKind::File, found.clause, found.message, None);
             }
             let Some(operator) = next else {
@@ -230,7 +241,12 @@ impl Walk<'_> {
                 }
             }
             match operator {
-                Operator::SaveState => stack.push(state.clone()),
+                Operator::SaveState => {
+                    stack.push(state.clone());
+                    if self.part1 && stack.len() > 28 {
+                        self.raise(IssueKind::File, "6.1.12", "The graphics state nests deeper than 28 levels of q and Q".into(), None);
+                    }
+                },
                 Operator::RestoreState => {
                     if let Some(saved) = stack.pop() {
                         state = saved;
@@ -275,7 +291,9 @@ impl Walk<'_> {
                 },
                 Operator::Tf { font, .. } => {
                     self.font(ctx, &font)?;
-                    state.font = self.lookup(ctx, "Font", &font).and_then(|node| self.font_model(&node));
+                    let node = self.lookup(ctx, "Font", &font);
+                    state.font = node.as_ref().and_then(|node| self.font_model(node));
+                    state.font_node = node.map(std::rc::Rc::new);
                 },
                 Operator::SetRenderingIntent { intent } => {
                     if !INTENTS.contains(&intent.as_str()) {
@@ -357,6 +375,11 @@ impl Walk<'_> {
         let fill = matches!(state.render, 0 | 2 | 4 | 6);
         let stroke = matches!(state.render, 1 | 2 | 5 | 6);
         self.paint(ctx, state, fill, stroke);
+        if self.part1 && state.render != 3 {
+            if let Some(node) = &state.font_node {
+                self.note_rendered(node, strings.iter().map(|text| text.as_ref()));
+            }
+        }
         if let Some(model) = state.font.clone() {
             for text in strings {
                 self.show_text(&model, text.as_ref(), state.render);
@@ -419,6 +442,9 @@ impl Walk<'_> {
         }
         if let Some(group) = self.entry(form, "Group") {
             if Self::name_of(&group, "S").as_deref() == Some("Transparency") {
+                if self.part1 {
+                    self.raise(IssueKind::Graphics, "6.4", "A form XObject has a Group entry of the type Transparency".into(), None);
+                }
                 self.transparent = true;
                 if let Some(space) = self.entry(&group, "CS") {
                     let cs = self.colour_space(&space, &ctx.resources, 0);

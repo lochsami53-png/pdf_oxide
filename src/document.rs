@@ -2456,6 +2456,11 @@ impl PdfDocument {
         self.xref.layout_faulty
     }
 
+    /// Whether the file holds a cross-reference stream.
+    pub(crate) fn xref_uses_stream(&self) -> bool {
+        self.xref.uses_stream
+    }
+
     /// The generation of object `id` in the cross-reference table: its
     /// own for an uncompressed object, 0 for one in an object stream.
     pub(crate) fn object_generation(&self, id: u32) -> Option<u16> {

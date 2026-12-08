@@ -43,6 +43,8 @@ pub(crate) struct XmpNode {
     pub(crate) value: String,
     /// Whether the node carries an `xml:lang` qualifier.
     pub(crate) has_lang: bool,
+    /// The value of the `xml:lang` qualifier, empty without one.
+    pub(crate) lang: String,
     /// The fields of a structure, the items of an array.
     pub(crate) children: Vec<XmpNode>,
     /// Set when the node's value is its `rdf:value`: the other children are
@@ -59,6 +61,7 @@ impl XmpNode {
             shape: XmpShape::Simple,
             value: String::new(),
             has_lang: false,
+            lang: String::new(),
             children: Vec::new(),
             has_rdf_value: false,
         }
@@ -250,6 +253,7 @@ fn property_node(
         let (key_prefix, key_local) = split(key);
         if key == "xml:lang" {
             node.has_lang = true;
+            node.lang = unescaped(&attribute);
         } else if resolve(key_prefix).as_deref() == Some(RDF_NAMESPACE) && !key_prefix.is_empty() {
             let value = unescaped(&attribute);
             match key_local {

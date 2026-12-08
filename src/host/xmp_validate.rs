@@ -62,11 +62,13 @@ struct Predefined {
 }
 
 impl Predefined {
-    fn new() -> Self {
-        Self {
-            container: Container::predefined(),
-            properties: PREDEFINED_PROPERTIES.iter().map(|(ns, name, kind)| ((*ns, *name), *kind)).collect(),
-        }
+    fn new(part1: bool) -> Self {
+        let rows: Box<dyn Iterator<Item = &'static (&'static str, &'static str, &'static str)>> = if part1 {
+            Box::new(super::xmp_predefined::part1_properties())
+        } else {
+            Box::new(PREDEFINED_PROPERTIES.iter())
+        };
+        Self { container: Container::predefined(), properties: rows.map(|(ns, name, kind)| ((*ns, *name), *kind)).collect() }
     }
 }
 
@@ -87,7 +89,7 @@ impl Checker {
     /// of the PDF/A identification schema it handed over, and `part` the part
     /// of PDF/A to check (`"2"` or `"3"`).
     pub(crate) fn new(xmp: &XmpMetadata, identification: &[XmpNode], part: &str) -> Self {
-        let predefined = Predefined::new();
+        let predefined = Predefined::new(part == "1");
         let definitions = definitions(xmp.extension_schemas.as_ref(), &predefined.container);
         let mut checker = Self { definitions, predefined, findings: Vec::new(), seen: Default::default() };
         let mut findings = Vec::new();
@@ -439,11 +441,12 @@ fn check_identification(properties: &[XmpNode], part: &str, findings: &mut Vec<F
         }
     }
     if let Some(conformance) = field("conformance") {
-        if !text(conformance).is_some_and(|value| matches!(value, "A" | "B" | "U")) {
+        // PDF/A-1 knows the levels A and B alone.
+        if !text(conformance).is_some_and(|value| matches!(value, "A" | "B") || (part != "1" && value == "U")) {
             findings.push(finding(
                 FindingKind::Identification,
                 "6.6.4",
-                "The value of pdfaid:conformance is not A, B or U",
+                if part == "1" { "The value of pdfaid:conformance is not A or B" } else { "The value of pdfaid:conformance is not A, B or U" },
             ));
         }
     }

@@ -182,6 +182,22 @@ impl FontModel {
         cff.glyph_index(code).map(|g| g.0)
     }
 
+    /// The name of the glyph a code of a simple font shows: by a Differences
+    /// array, or by the encoding of an embedded CFF program.
+    fn glyph_name(&self, code: u32) -> Option<String> {
+        if self.composite {
+            return None;
+        }
+        let code = u8::try_from(code).ok()?;
+        if let Some(name) = self.info.diff_glyph_names.get(&code) {
+            return Some(name.clone());
+        }
+        let data = self.info.embedded_font_data.as_ref()?;
+        let face = Face::parse(data, 0).ok()?;
+        let gid = self.cff_gid(&face, code)?;
+        face.tables().cff.as_ref()?.glyph_name(GlyphId(gid)).map(str::to_string)
+    }
+
     /// The width the font dictionary gives for a code, in thousandths of text
     /// space.
     fn dictionary_width(&self, code: u32) -> Option<f64> {
@@ -201,6 +217,13 @@ impl FontModel {
     }
 }
 
+/// A font the page content shows (PDF/A-1): its dictionary and the codes shown.
+pub(crate) struct Rendered {
+    node: Node,
+    /// The codes a simple font shows.
+    codes: std::collections::BTreeSet<u32>,
+}
+
 /// Whether a font name carries the tag of a subset: six capitals and a plus.
 fn subset_tagged(name: &str) -> bool {
     let bytes = name.as_bytes();
@@ -208,6 +231,89 @@ fn subset_tagged(name: &str) -> bool {
 }
 
 impl Walk<'_> {
+    /// Notes that the content shows `strings` with the font `node` and a
+    /// rendering mode other than 3.
+    pub(super) fn note_rendered<'t>(&mut self, node: &Node, strings: impl Iterator<Item = &'t [u8]>) {
+        let Some(root) = node.at.root.filter(|_| node.at.path.is_empty()) else {
+            return;
+        };
+        let composite = Self::name_of(node, "Subtype").as_deref() == Some("Type0");
+        let entry = self.rendered.entry(root.id).or_insert_with(|| Rendered { node: node.clone(), codes: Default::default() });
+        if !composite {
+            for text in strings {
+                entry.codes.extend(text.iter().map(|byte| u32::from(*byte)));
+            }
+        }
+    }
+
+    /// 6.3.3.2 and 6.3.5 of PDF/A-1, which hold only for a font the content
+    /// renders: an embedded CIDFontType2 has a CIDToGIDMap, and the `CharSet`
+    /// or `CIDSet` of an embedded subset lists the glyphs the content shows.
+    pub(super) fn part1_font_listings(&mut self) {
+        let mut ids: Vec<u32> = self.rendered.keys().copied().collect();
+        ids.sort_unstable();
+        for id in ids {
+            let Some(rendered) = self.rendered.remove(&id) else {
+                continue;
+            };
+            let font = rendered.node.clone();
+            match Self::name_of(&font, "Subtype").as_deref() {
+                Some("Type0") => {
+                    let descendant = self.entry(&font, "DescendantFonts").and_then(|list| match &list.object {
+                        Object::Array(items) => items.first().cloned().and_then(|item| self.follow(&item, &list.at, super::Key::Index(0))),
+                        _ => None,
+                    });
+                    if let Some(descendant) = descendant {
+                        self.cid_to_gid_map(&descendant);
+                        self.part1_listing(&descendant, &rendered, None);
+                        // A CIDSet lists every glyph of the program, as the profile reads it.
+                        self.subset_listings(&font);
+                    }
+                },
+                Some("Type1" | "MMType1") => {
+                    let model = self.font_model(&font);
+                    self.part1_listing(&font, &rendered, model.as_deref());
+                },
+                _ => {},
+            }
+        }
+    }
+
+    /// 6.3.5: a subset's `CharSet` (Type 1) or `CIDSet` (CIDFont) is there and
+    /// lists the glyphs the content shows.
+    fn part1_listing(&mut self, carrier: &Node, rendered: &Rendered, model: Option<&FontModel>) {
+        let composite = model.is_none() && Self::name_of(&rendered.node, "Subtype").as_deref() == Some("Type0");
+        let Some(descriptor) = self.entry(carrier, "FontDescriptor") else {
+            return;
+        };
+        let Some(dict) = dictionary_of(&descriptor.object) else {
+            return;
+        };
+        let name = dict.get("FontName").and_then(|o| o.as_name()).map(str::to_string).or_else(|| Self::name_of(carrier, "BaseFont")).unwrap_or_default();
+        let embedded = ["FontFile", "FontFile2", "FontFile3"].iter().any(|key| dict.contains_key(*key));
+        if !subset_tagged(&name) || !embedded {
+            return;
+        }
+        let key: &'static str = if composite { "CIDSet" } else { "CharSet" };
+        let Some(listing) = self.entry(&descriptor, key) else {
+            self.raise(IssueKind::Font, "6.3.5", format!("The font descriptor of the subset {name} has no {key}"), None);
+            return;
+        };
+        if composite {
+            return;
+        }
+        let Object::String(text) = &listing.object else {
+            return;
+        };
+        let listed: std::collections::HashSet<String> = String::from_utf8_lossy(text).split('/').map(|n| n.trim().to_string()).filter(|n| !n.is_empty()).collect();
+        let Some(model) = model else {
+            return;
+        };
+        if !rendered.codes.iter().filter_map(|code| model.glyph_name(*code)).filter(|n| n != ".notdef").all(|n| listed.contains(&n)) {
+            self.raise(IssueKind::Font, "6.3.5", format!("The CharSet string does not list all the glyphs the content shows of the subset {name}"), None);
+        }
+    }
+
     /// 6.2.11.4.2: the `CharSet` of an embedded subset Type 1 font lists every
     /// glyph the program holds, and the `CIDSet` of an embedded subset CID font
     /// every CID. Both keys are optional in PDF/A-2, so a list that falls short
@@ -284,7 +390,7 @@ impl Walk<'_> {
                 IssueKind::Font,
                 "6.2.11.4.2",
                 format!("The {what} of the embedded font program of {name}"),
-                descriptor.at.root.map(|_| super::Patch { at: descriptor.at.clone(), edits: vec![super::Edit::Remove(key)] }),
+                descriptor.at.root.filter(|_| !self.part1).map(|_| super::Patch { at: descriptor.at.clone(), edits: vec![super::Edit::Remove(key)] }),
             );
         }
     }

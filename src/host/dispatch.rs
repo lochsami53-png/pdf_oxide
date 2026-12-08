@@ -1636,7 +1636,11 @@ pub fn edit_convert_to_pdf_a(
     let converter = crate::compliance::PdfAConverter::new(pdf_level).with_cancel(cancel.clone());
     // The edits are staged and the save writes them. All or nothing: a cancel
     // or an error at any point of the conversion puts the editor back as it was.
-    editor.undoable(|editor| converter.convert_with_editor(editor).map(|_| ()))
+    editor.undoable(|editor| converter.convert_with_editor(editor).map(|_| ()))?;
+    if pdf_level.xmp_part() == "1" {
+        editor.require_classic_layout();
+    }
+    Ok(())
     }
 }
 

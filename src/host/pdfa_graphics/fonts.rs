@@ -89,7 +89,9 @@ impl Walk<'_> {
         if !self.first_visit("font", font) {
             return;
         }
-        self.subset_listings(font);
+        if !self.part1 {
+            self.subset_listings(font);
+        }
         match Self::name_of(font, "Subtype").as_deref() {
             Some("Type0") => self.composite_font(font),
             Some("TrueType") => self.true_type_font(font),
@@ -109,7 +111,7 @@ impl Walk<'_> {
             self.cmap(encoding);
             self.system_info(encoding, descendant.as_ref());
         }
-        if let Some(descendant) = &descendant {
+        if let Some(descendant) = descendant.as_ref().filter(|_| !self.part1) {
             self.cid_to_gid_map(descendant);
         }
     }
@@ -216,7 +218,7 @@ impl Walk<'_> {
     /// 6.2.11.3.2: an embedded CIDFontType2 has a CIDToGIDMap that is a stream
     /// or `Identity`. An entry that is missing means `Identity`, so the fix
     /// writes it; any other value is no map at all and has no fix.
-    fn cid_to_gid_map(&mut self, cid_font: &Node) {
+    pub(super) fn cid_to_gid_map(&mut self, cid_font: &Node) {
         if Self::name_of(cid_font, "Subtype").as_deref() != Some("CIDFontType2") {
             return;
         }

@@ -546,6 +546,14 @@ impl PdfAConverter {
             ErrorCode::InvalidPdfaIdentification => {
                 self.rewrite_pdfa_identification(editor, result)?;
             },
+            // the metadata stream is stored plain
+            ErrorCode::InvalidXmpPacket if error.clause.as_deref() == Some("6.7.2") => {
+                self.unfilter_metadata(editor, result)?;
+            },
+            // the entries of the information dictionary the packet does not repeat
+            ErrorCode::InfoNotInXmp => {
+                self.mirror_info(editor, result)?;
+            },
             ErrorCode::InvalidAction => {
                 let outcome = crate::host::pdfa_fixes::remove_forbidden_actions(editor, &self.cancel)?;
                 Self::record(outcome, ErrorCode::InvalidAction, result);
@@ -561,6 +569,9 @@ impl PdfAConverter {
                 let clause = error.clause.as_deref().unwrap_or("");
                 if clause == "6.1.12" && error.message.contains("other than") {
                     let outcome = crate::host::pdfa_fixes::remove_extra_permissions(editor);
+                    Self::record(outcome, ErrorCode::InvalidFileStructure, result);
+                } else if clause == "6.1.10" && error.message.contains("LZWDecode") {
+                    let outcome = crate::host::pdfa_fixes::recode_lzw(editor, &self.cancel)?;
                     Self::record(outcome, ErrorCode::InvalidFileStructure, result);
                 } else if crate::host::pdfa_file::rewrite_clears(clause, &error.message) {
                     editor.require_rewrite("the source's own bytes break a rule of PDF/A that only a full rewrite writes clean");
@@ -623,7 +634,14 @@ impl PdfAConverter {
         editor: &mut DocumentEditor,
         result: &mut ConversionResult,
     ) -> Result<()> {
-        let xmp_bytes = self.generate_xmp_metadata().into_bytes();
+        let mirrored = if self.level.xmp_part() == "1" {
+            let info = crate::host::pdfa_info::info_entries(editor.source_mut());
+            let all: Vec<&str> = info.iter().map(|(key, _)| *key).collect();
+            crate::host::pdfa_info::mirror_block(&info, &all)
+        } else {
+            String::new()
+        };
+        let xmp_bytes = self.generate_xmp_metadata_with(&mirrored).into_bytes();
 
         // Build the XMP stream — no /Filter, XMP must be plaintext per PDF/A spec.
         let mut stream_dict = std::collections::HashMap::new();
@@ -680,7 +698,7 @@ impl PdfAConverter {
             return self.add_xmp_metadata(editor, result);
         };
         let block = pdfaid_block(self.level.xmp_part(), self.level.xmp_conformance());
-        let patched_bytes = match splice_before_rdf_close(&stream_dict, &body, Some(&block))? {
+        let patched_bytes = match splice_before_rdf_close(&stream_dict, &body, Some(&block), true)? {
             Spliced::Patched(bytes) => bytes,
             // The packet identifies a part, in whole or in part: a second block would say it twice.
             Spliced::Identified => {
@@ -720,6 +738,91 @@ impl PdfAConverter {
         Ok(())
     }
 
+    /// PDF/A-1 (6.7.2): stores the metadata stream decoded, with no Filter.
+    fn unfilter_metadata(&self, editor: &mut DocumentEditor, result: &mut ConversionResult) -> Result<()> {
+        use std::io::Read;
+        let catalog = load_catalog_for_edit(editor)?;
+        let Some(metadata_ref) = catalog.get("Metadata").and_then(|o| o.as_reference()) else {
+            return Ok(());
+        };
+        let current = editor.get_modified(metadata_ref.id).cloned().or_else(|| editor.source().load_object(metadata_ref).ok());
+        let Some(Object::Stream { dict, body }) = current else {
+            return Ok(());
+        };
+        let mut plain = Vec::new();
+        let read = crate::decoders::stream::reader_in(&dict, body.origin(), || body.raw_reader())
+            .and_then(|reader| reader.take(64 * 1024 * 1024).read_to_end(&mut plain).map_err(crate::error::Error::from));
+        if read.is_err() {
+            result.add_error(ConversionError::new(ErrorCode::InvalidXmpPacket, "The XMP metadata stream does not decode".to_string()));
+            return Ok(());
+        }
+        let mut dict = dict;
+        dict.remove("Filter");
+        dict.remove("DecodeParms");
+        dict.insert("Length".to_string(), Object::Integer(plain.len() as i64));
+        editor.insert_modified(metadata_ref.id, Object::stream(dict, bytes::Bytes::from(plain)));
+        result.add_action(
+            ConversionAction::new(ActionType::AddedXmpMetadata, "Stored the XMP metadata stream with no filter")
+                .with_fixed_error(ErrorCode::InvalidXmpPacket),
+        );
+        Ok(())
+    }
+
+    /// PDF/A-1 (6.7.3): writes the entries of the information dictionary that
+    /// the packet lacks into the packet. An entry that is no string, or that the
+    /// packet holds with another value, is an error: no fix keeps both.
+    fn mirror_info(&self, editor: &mut DocumentEditor, result: &mut ConversionResult) -> Result<()> {
+        use crate::host::pdfa_info::{info_entries, mirror_block, read_side, Gap};
+        let info = info_entries(editor.source_mut());
+        let side = read_side(editor.source());
+        let mut absent: Vec<&str> = Vec::new();
+        for (key, value) in &info {
+            match side.gap(key, value) {
+                None => {},
+                Some(Gap::Absent) => absent.push(key),
+                Some(Gap::NotString) => result.add_error(ConversionError::new(
+                    ErrorCode::InfoNotInXmp,
+                    format!("The {key} entry of the document information dictionary is not a string, so no XMP property can repeat it"),
+                )),
+                Some(Gap::Differs) => result.add_error(ConversionError::new(
+                    ErrorCode::InfoNotInXmp,
+                    format!("The {key} entry of the document information dictionary and its XMP property differ, and no fix keeps both"),
+                )),
+            }
+        }
+        let block = mirror_block(&info, &absent);
+        let catalog = load_catalog_for_edit(editor)?;
+        // A document with no packet gets one that says every entry.
+        let Some(metadata_ref) = catalog.get("Metadata").and_then(|o| o.as_reference()) else {
+            return Ok(());
+        };
+        if block.is_empty() {
+            return Ok(());
+        }
+        let current = editor.get_modified(metadata_ref.id).cloned().or_else(|| editor.source().load_object(metadata_ref).ok());
+        let Some(Object::Stream { dict: mut stream_dict, body }) = current else {
+            result.add_error(ConversionError::new(ErrorCode::InfoNotInXmp, "The XMP metadata is not a stream".to_string()));
+            return Ok(());
+        };
+        match splice_before_rdf_close(&stream_dict, &body, Some(&block), false)? {
+            Spliced::Patched(bytes) => {
+                stream_dict.insert("Length".to_string(), Object::Integer(bytes.len() as i64));
+                stream_dict.remove("Filter");
+                stream_dict.remove("DecodeParms");
+                editor.insert_modified(metadata_ref.id, Object::stream(stream_dict, bytes));
+                result.add_action(
+                    ConversionAction::new(ActionType::AddedXmpMetadata, "Wrote the entries of the information dictionary into the XMP metadata")
+                        .with_fixed_error(ErrorCode::InfoNotInXmp),
+                );
+            },
+            _ => result.add_error(ConversionError::new(
+                ErrorCode::InfoNotInXmp,
+                "The XMP packet cannot be patched to repeat the information dictionary".to_string(),
+            )),
+        }
+        Ok(())
+    }
+
     // ── pdf_manipulator patch: the PDF/UA identification in a packet is described by its extension schema ──
     /// Writes the extension schema of the XMP properties `error` names into the
     /// packet when it is the PDF/UA identification schema; the schema of any
@@ -754,7 +857,7 @@ impl PdfAConverter {
             unfixed(result);
             return Ok(());
         };
-        let patched_bytes = match splice_before_rdf_close(&stream_dict, &body, None)? {
+        let patched_bytes = match splice_before_rdf_close(&stream_dict, &body, None, false)? {
             Spliced::Patched(bytes) => bytes,
             Spliced::Unchanged | Spliced::Identified => return Ok(()),
             Spliced::Unreadable => {
@@ -1562,7 +1665,7 @@ impl PdfAConverter {
         use crate::host::pdfa_graphics::{check, IssueKind};
         let has_intent = load_catalog_for_edit(editor)?.contains_key("OutputIntents");
         let added = self.config.icc_profile.as_deref().map_or(3, icc_channel_count);
-        for issue in check(editor.source_mut(), &self.cancel)? {
+        for issue in check(editor.source_mut(), &self.cancel, self.level.xmp_part() == "1")? {
             if issue.kind != IssueKind::DeviceColour {
                 continue;
             }
@@ -1595,7 +1698,7 @@ impl PdfAConverter {
         code: ErrorCode,
     ) -> Result<()> {
         use crate::host::pdfa_graphics::{apply, check};
-        for issue in check(editor.source_mut(), &self.cancel)? {
+        for issue in check(editor.source_mut(), &self.cancel, self.level.xmp_part() == "1")? {
             if issue.kind != kind {
                 continue;
             }
@@ -1723,6 +1826,14 @@ impl PdfAConverter {
 
     /// Generate XMP metadata for PDF/A.
     fn generate_xmp_metadata(&self) -> String {
+        self.generate_xmp_metadata_with("")
+    }
+
+    /// [`generate_xmp_metadata`](Self::generate_xmp_metadata) with the
+    /// `rdf:Description` elements `mirrored` after the identification: the
+    /// entries of the information dictionary, which PDF/A-1 holds to the packet
+    /// (6.7.3).
+    fn generate_xmp_metadata_with(&self, mirrored: &str) -> String {
         format!(
             r#"<?xpacket begin="" id="W5M0MpCehiHzreSzNTczkc9d"?>
 <x:xmpmeta xmlns:x="adobe:ns:meta/">
@@ -1736,11 +1847,12 @@ impl PdfAConverter {
       <pdfaid:conformance>{}</pdfaid:conformance>
       <dc:format>application/pdf</dc:format>
     </rdf:Description>
-  </rdf:RDF>
+{}  </rdf:RDF>
 </x:xmpmeta>
 <?xpacket end="w"?>"#,
             self.level.xmp_part(),
-            self.level.xmp_conformance()
+            self.level.xmp_conformance(),
+            mirrored
         )
     }
 
@@ -2209,6 +2321,7 @@ fn splice_before_rdf_close(
     dict: &std::collections::HashMap<String, Object>,
     body: &crate::object::StreamBody,
     identification: Option<&str>,
+    identifies: bool,
 ) -> Result<Spliced> {
     use crate::error::Error;
     use crate::extractors::xmp::XmpExtractor;
@@ -2236,7 +2349,7 @@ fn splice_before_rdf_close(
         }
     }
     let Some(close) = close else { return Ok(Spliced::Unreadable) };
-    if identification.is_some() && packet.property_namespaces.contains_key(crate::host::xmp_schemas::PDFA_ID_NAMESPACE) {
+    if identifies && packet.property_namespaces.contains_key(crate::host::xmp_schemas::PDFA_ID_NAMESPACE) {
         return Ok(Spliced::Identified);
     }
     drop(event);

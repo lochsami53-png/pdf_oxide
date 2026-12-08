@@ -121,6 +121,8 @@ pub(super) struct Walk<'a> {
     pub document: &'a mut PdfDocument,
     pub cancel: &'a CancelCheck,
     pub issues: Vec<Issue>,
+    /// Whether the rules are those of PDF/A-1 rather than PDF/A-2 and -3.
+    pub part1: bool,
     pub intent: Intent,
     /// The messages already raised: an issue is raised once.
     reported: HashSet<String>,
@@ -136,6 +138,9 @@ pub(super) struct Walk<'a> {
     pub models: HashMap<u32, Option<std::rc::Rc<glyphs::FontModel>>>,
     pub model_order: std::collections::VecDeque<u32>,
     pub model_bytes: usize,
+    /// PDF/A-1: the fonts the page content shows with a rendering mode other
+    /// than 3, by object number, with the codes it shows.
+    pub rendered: HashMap<u32, glyphs::Rendered>,
 }
 
 impl<'a> Walk<'a> {
@@ -208,11 +213,12 @@ pub(super) fn number(object: Option<&Object>) -> Option<f64> {
 }
 
 /// Walks the document and returns every rule it breaks.
-pub(crate) fn check(document: &mut PdfDocument, cancel: &CancelCheck) -> Result<Vec<Issue>> {
+pub(crate) fn check(document: &mut PdfDocument, cancel: &CancelCheck, part1: bool) -> Result<Vec<Issue>> {
     let mut walk = Walk {
         document,
         cancel,
         issues: Vec::new(),
+        part1,
         intent: Intent { space: None },
         reported: HashSet::new(),
         seen: HashSet::new(),
@@ -221,6 +227,7 @@ pub(crate) fn check(document: &mut PdfDocument, cancel: &CancelCheck) -> Result<
         models: HashMap::new(),
         model_order: std::collections::VecDeque::new(),
         model_bytes: 0,
+        rendered: HashMap::new(),
     };
     content::pages(&mut walk)?;
     Ok(walk.issues)

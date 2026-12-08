@@ -369,6 +369,9 @@ pub enum ErrorCode {
     // ── pdf_manipulator patch: the trailer file identifier ──
     /// The trailer has no file identifier
     MissingFileId,
+    /// An entry of the document information dictionary the XMP packet does not
+    /// repeat (PDF/A-1)
+    InfoNotInXmp,
     /// The rules of this level are not checked
     LevelNotChecked,
     // ── end pdf_manipulator patch ──
@@ -425,6 +428,7 @@ impl fmt::Display for ErrorCode {
             ErrorCode::MissingAfRelationship => "FILE-002",
             // ── pdf_manipulator patch: the trailer file identifier ──
             ErrorCode::MissingFileId => "FILE-003",
+            ErrorCode::InfoNotInXmp => "XMP-008",
             ErrorCode::LevelNotChecked => "LEVEL-001",
             // ── end pdf_manipulator patch ──
             ErrorCode::PostScriptNotAllowed => "XOBJ-001",

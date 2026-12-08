@@ -49,7 +49,8 @@ impl Lexical for Recording {
 
     fn hex(digits: &[u8]) {
         let mut count = 0usize;
-        for c in digits.iter().filter(|c| !c.is_ascii_whitespace()) {
+        // PDF white space is NUL too, which `is_ascii_whitespace` leaves out.
+        for c in digits.iter().filter(|c| !c.is_ascii_whitespace() && **c != 0) {
             count += 1;
             if !c.is_ascii_hexdigit() {
                 note(HEX_BAD);
@@ -66,7 +67,9 @@ impl Lexical for Recording {
         }
         match value {
             Object::Integer(n) if n.unsigned_abs() > i32::MAX as u64 => note(INT_RANGE),
+            Object::String(text) if text.len() > 65535 => note(STRING_LENGTH | STRING_HUGE),
             Object::String(text) if text.len() > 32767 => note(STRING_LENGTH),
+            Object::Real(real) if real.abs() > 32767.0 => note(REAL_RANGE),
             Object::Name(name) if name.chars().count() > 127 => note(NAME_LENGTH),
             _ => {},
         }
@@ -83,6 +86,10 @@ pub(crate) const INT_RANGE: u8 = 4;
 pub(crate) const STRING_LENGTH: u8 = 8;
 /// A name of more than 127 bytes.
 pub(crate) const NAME_LENGTH: u8 = 16;
+/// A string of more than 65535 bytes, which also sets [`STRING_LENGTH`].
+pub(crate) const STRING_HUGE: u8 = 32;
+/// A real number of more than 32767 in absolute value.
+pub(crate) const REAL_RANGE: u8 = 64;
 
 thread_local! {
     static LEXICAL: Cell<u8> = const { Cell::new(0) };
@@ -219,4 +226,34 @@ pub(crate) fn stream_tail(prev: Option<u8>, tail: &[u8], declared_holds: bool) -
         (before_bad, after_bad)
     });
     (facts, endobj)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn bits_of(digits: &[u8]) -> u8 {
+        take();
+        Recording::hex(digits);
+        take()
+    }
+
+    #[test]
+    fn a_nul_byte_is_white_space_in_a_hex_string() {
+        assert_eq!(bits_of(b"4865\x006c6c"), 0);
+        assert_eq!(bits_of(b"48 65\t6c\x0c6c"), 0);
+        assert_eq!(bits_of(b"486"), HEX_ODD);
+        assert_eq!(bits_of(b"48zz"), HEX_BAD);
+    }
+
+    #[test]
+    fn a_real_and_a_string_over_their_limits_are_noted() {
+        take();
+        Recording::token(b"40000.5", &Object::Real(40000.5));
+        assert_eq!(take(), REAL_RANGE);
+        Recording::token(b"(x)", &Object::String(vec![0; 40000]));
+        assert_eq!(take(), STRING_LENGTH);
+        Recording::token(b"(x)", &Object::String(vec![0; 70000]));
+        assert_eq!(take(), STRING_LENGTH | STRING_HUGE);
+    }
 }

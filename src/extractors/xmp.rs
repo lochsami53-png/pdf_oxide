@@ -457,7 +457,8 @@ impl XmpExtractor {
             return Err(Error::InvalidPdf("Metadata is not a stream".to_string()));
         };
         let decoded = crate::decoders::stream::reader_in(dict, body.origin(), || body.raw_reader())?;
-        let reader = Reader::from_reader(std::io::BufReader::with_capacity(64 * 1024, decoded));
+        let packet = crate::host::xmp_encoding::Transcoded::new(std::io::BufReader::with_capacity(64 * 1024, decoded));
+        let reader = Reader::from_reader(packet);
         let mut metadata = XmpMetadata::new();
         if !Self::read_properties(reader, &mut metadata, tree) {
             return Ok(None);

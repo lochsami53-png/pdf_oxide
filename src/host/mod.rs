@@ -48,6 +48,7 @@ pub mod probe;
 // Every host the tests run on has a thread CPU clock; wasm32 has none.
 #[cfg(any(unix, windows))]
 pub mod cpu_clock;
+pub(crate) mod plain_metadata;
 pub mod positioned_write;
 pub mod text_string;
 pub mod name_bytes;
@@ -55,6 +56,8 @@ pub(crate) mod file_id;
 // The PDF/A rules and what the conversion does about them ship with the PDF/A feature.
 #[cfg(feature = "pdfa")]
 pub(crate) mod pdfa_checks;
+#[cfg(feature = "pdfa")]
+pub(crate) mod pdfa_info;
 #[cfg(feature = "pdfa")]
 pub(crate) mod pdfa_fixes;
 #[cfg(feature = "pdfa")]
@@ -65,6 +68,7 @@ pub(crate) mod pdfa_files;
 pub(crate) mod pdfa_graphics;
 #[cfg(feature = "pdfa")]
 pub(crate) mod pdfa_rules;
+pub(crate) mod xmp_encoding;
 #[cfg(feature = "pdfa")]
 pub(crate) mod xmp_identification;
 #[cfg(feature = "pdfa")]

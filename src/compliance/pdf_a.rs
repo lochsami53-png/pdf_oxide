@@ -88,17 +88,6 @@ impl PdfAValidator {
     ) -> Result<ValidationResult> {
         let mut result = ValidationResult::new(level);
 
-        // The rules of PDF/A-1 (no xref streams, no transparency, its own
-        // metadata and form rules) are not checked here, so no file is
-        // reported as conforming to it.
-        if level.xmp_part() == "1" {
-            result.add_error(super::types::ComplianceError::new(
-                super::types::ErrorCode::LevelNotChecked,
-                "The rules of PDF/A-1 are not checked; validate at level 2 or 3",
-            ));
-            return Ok(self.finalize_result(result));
-        }
-
         // Macro to run a validator and check for early return
         macro_rules! run_validator {
             ($validator:expr) => {

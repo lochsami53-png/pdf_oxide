@@ -26,6 +26,28 @@ pub(crate) struct StructureType {
     pub(crate) fields: &'static [(&'static str, &'static str)],
 }
 
+/// The rows of PDF/A-1 that its XMP Specification (2004) gives otherwise than
+/// the rows of [`PREDEFINED_PROPERTIES`] that follow its first part: a
+/// property of the part 1 whose value is text there.
+pub(crate) const PART1_ROWS: &[(&str, &str, &str)] = &[
+    ("http://ns.adobe.com/photoshop/1.0/", "SupplementalCategories", "text"),
+    ("http://ns.adobe.com/exif/1.0/", "MakerNote", "text"),
+    ("http://www.aiim.org/pdfa/ns/id/", "conformance", "text"),
+    ("http://ns.adobe.com/exif/1.0/", "ExifVersion", "text"),
+    ("http://ns.adobe.com/exif/1.0/", "FlashpixVersion", "text"),
+    ("http://ns.adobe.com/exif/1.0/", "ColorSpace", "integer"),
+    ("http://ns.adobe.com/exif/1.0/", "LightSource", "integer"),
+    ("http://ns.adobe.com/exif/1.0/", "GPSMeasureMode", "integer"),
+];
+
+/// The properties the XMP Specification of 2004 predefines, which PDF/A-1
+/// allows: the rows of [`PREDEFINED_PROPERTIES`] before the `pdfaid:corr` row,
+/// and [`PART1_ROWS`].
+pub(crate) fn part1_properties() -> impl Iterator<Item = &'static (&'static str, &'static str, &'static str)> {
+    let end = PREDEFINED_PROPERTIES.iter().position(|(_, name, _)| *name == "corr").unwrap_or(PREDEFINED_PROPERTIES.len());
+    PREDEFINED_PROPERTIES[..end].iter().chain(PART1_ROWS.iter())
+}
+
 /// Every predefined property: namespace, local name, value type.
 pub(crate) const PREDEFINED_PROPERTIES: &[(&str, &str, &str)] = &[
     // http://www.aiim.org/pdfa/ns/id/

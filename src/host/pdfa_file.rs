@@ -28,8 +28,13 @@ fn issue(clause: &'static str, message: &str) -> FileIssue {
 }
 
 /// What a bit of the lexers' word says, as the rules 6.1.6 and 6.1.13 name it.
-pub(crate) fn lexical_issues(bits: u8, place: &str) -> Vec<FileIssue> {
+///
+/// `part1` reads the limits of PDF/A-1 (6.1.12): a string of up to 65535
+/// bytes and a real of up to 32767, where PDF/A-2 and -3 (6.1.13) allow 32767
+/// bytes and no limit on reals.
+pub(crate) fn lexical_issues(bits: u8, place: &str, part1: bool) -> Vec<FileIssue> {
     let mut found = Vec::new();
+    let limits = if part1 { "6.1.12" } else { "6.1.13" };
     let mut add = |bit: u8, clause: &'static str, what: &str| {
         if bits & bit != 0 {
             found.push(FileIssue { clause, message: format!("{what} in {place}") });
@@ -37,9 +42,14 @@ pub(crate) fn lexical_issues(bits: u8, place: &str) -> Vec<FileIssue> {
     };
     add(file_facts::HEX_ODD, "6.1.6", "A hex string has an odd number of digits");
     add(file_facts::HEX_BAD, "6.1.6", "A hex string has a character that is no hex digit");
-    add(file_facts::INT_RANGE, "6.1.13", "An integer is outside the range of a 32-bit integer");
-    add(file_facts::STRING_LENGTH, "6.1.13", "A string is longer than 32767 bytes");
-    add(file_facts::NAME_LENGTH, "6.1.13", "A name is longer than 127 bytes");
+    add(file_facts::INT_RANGE, limits, "An integer is outside the range of a 32-bit integer");
+    if part1 {
+        add(file_facts::STRING_HUGE, limits, "A string is longer than 65535 bytes");
+        add(file_facts::REAL_RANGE, limits, "A real is larger than 32767 in absolute value");
+    } else {
+        add(file_facts::STRING_LENGTH, limits, "A string is longer than 32767 bytes");
+    }
+    add(file_facts::NAME_LENGTH, limits, "A name is longer than 127 bytes");
     found
 }
 
@@ -60,7 +70,7 @@ pub(crate) fn rewrite_clears(clause: &str, message: &str) -> bool {
 }
 
 /// 6.1.2: the header line and the comment after it.
-fn header_issues(document: &PdfDocument) -> Vec<FileIssue> {
+fn header_issues(document: &PdfDocument, part1: bool) -> Vec<FileIssue> {
     let mut buf = vec![0u8; 1024];
     let n = document.read_source_at(0, &mut buf).unwrap_or(0);
     buf.truncate(n);
@@ -69,7 +79,11 @@ fn header_issues(document: &PdfDocument) -> Vec<FileIssue> {
     let line_end = |from: usize| buf[from..].iter().position(|b| *b == b'\r' || *b == b'\n').map_or(buf.len(), |i| from + i);
     let version_fine = at == Some(0) && {
         let line = &buf[..line_end(0)];
-        line.len() == 8 && line.starts_with(b"%PDF-1.") && (b'0'..=b'7').contains(&line[7])
+        if part1 {
+            line.len() >= 8 && line.starts_with(b"%PDF-") && line[5].is_ascii_digit() && line[6] == b'.' && line[7].is_ascii_digit()
+        } else {
+            line.len() == 8 && line.starts_with(b"%PDF-1.") && (b'0'..=b'7').contains(&line[7])
+        }
     };
     if !version_fine {
         let later = at.is_some_and(|start| buf.get(start + 5).is_some_and(|major| *major >= b'2'));
@@ -129,39 +143,65 @@ fn object_issues(facts: &ObjectFacts, found: &mut BTreeSet<FileIssue>) {
 
 /// The rules of 6.1.7.1 and 6.1.13 that a parsed object says: the keys of a
 /// stream dictionary, and the size of each number, string and name.
-fn value_issues(object: &Object, found: &mut BTreeSet<FileIssue>, depth: usize) {
+fn value_issues(object: &Object, found: &mut BTreeSet<FileIssue>, depth: usize, part1: bool) {
     if depth > 64 {
         return;
     }
+    let limits = if part1 { "6.1.12" } else { "6.1.13" };
     match object {
         Object::Integer(n) if n.unsigned_abs() > i32::MAX as u64 => {
-            found.insert(issue("6.1.13", "An integer is outside the range of a 32-bit integer"));
+            found.insert(issue(limits, "An integer is outside the range of a 32-bit integer"));
         },
-        Object::String(text) if text.len() > 32767 => {
-            found.insert(issue("6.1.13", "A string is longer than 32767 bytes"));
+        Object::Real(real) if part1 && real.abs() > 32767.0 => {
+            found.insert(issue(limits, "A real is larger than 32767 in absolute value"));
+        },
+        Object::String(text) if part1 && text.len() > 65535 => {
+            found.insert(issue(limits, "A string is longer than 65535 bytes"));
+        },
+        Object::String(text) if !part1 && text.len() > 32767 => {
+            found.insert(issue(limits, "A string is longer than 32767 bytes"));
         },
         Object::Name(name) if name.chars().count() > 127 => {
-            found.insert(issue("6.1.13", "A name is longer than 127 bytes"));
+            found.insert(issue(limits, "A name is longer than 127 bytes"));
         },
-        Object::Array(items) => items.iter().for_each(|item| value_issues(item, found, depth + 1)),
-        Object::Dictionary(dict) => dictionary_issues(dict, found, depth),
+        Object::Array(items) => {
+            if part1 && items.len() > 8191 {
+                found.insert(issue(limits, "An array holds more than 8191 elements"));
+            }
+            items.iter().for_each(|item| value_issues(item, found, depth + 1, part1));
+        },
+        Object::Dictionary(dict) => dictionary_issues(dict, found, depth, part1),
         Object::Stream { dict, .. } => {
             let keys: Vec<&str> = ["F", "FFilter", "FDecodeParms"].into_iter().filter(|k| dict.contains_key(*k)).collect();
             if !keys.is_empty() {
                 found.insert(FileIssue { clause: "6.1.7.1", message: format!("A stream dictionary contains the {} keys", keys.join(", ")) });
             }
-            dictionary_issues(dict, found, depth);
+            if part1 {
+                let filters = dict.get("Filter").map(crate::object::extract_filter_names).unwrap_or_default();
+                if filters.iter().any(|f| f == "LZWDecode" || f == "LZW") {
+                    found.insert(issue("6.1.10", "A stream uses the LZWDecode filter"));
+                }
+                // veraPDF's PDF/A-1b profile has no test for it; ISO 19005-1 is PDF 1.4, which has no JPEG 2000.
+                if filters.iter().any(|f| f == "JPXDecode") {
+                    found.insert(issue("6.1.10", "A stream uses the JPXDecode filter, which PDF 1.4 does not have"));
+                }
+            }
+            dictionary_issues(dict, found, depth, part1);
         },
         _ => {},
     }
 }
 
-fn dictionary_issues(dict: &std::collections::HashMap<String, Object>, found: &mut BTreeSet<FileIssue>, depth: usize) {
+fn dictionary_issues(dict: &std::collections::HashMap<String, Object>, found: &mut BTreeSet<FileIssue>, depth: usize, part1: bool) {
+    let limits = if part1 { "6.1.12" } else { "6.1.13" };
+    if part1 && dict.len() > 4095 {
+        found.insert(issue(limits, "A dictionary holds more than 4095 entries"));
+    }
     for (key, value) in dict {
         if key.chars().count() > 127 {
-            found.insert(issue("6.1.13", "A name is longer than 127 bytes"));
+            found.insert(issue(limits, "A name is longer than 127 bytes"));
         }
-        value_issues(value, found, depth + 1);
+        value_issues(value, found, depth + 1, part1);
     }
 }
 
@@ -205,12 +245,15 @@ fn permissions_issues(document: &PdfDocument, catalog: &std::collections::HashMa
 
 /// Every rule of 6.1 that the bytes of the file break, one issue for each
 /// rule and kind of fault.
-pub(crate) fn findings(document: &mut PdfDocument, cancel: &CancelCheck) -> Result<Vec<FileIssue>> {
-    let mut found: BTreeSet<FileIssue> = header_issues(document).into_iter().collect();
+pub(crate) fn findings(document: &mut PdfDocument, cancel: &CancelCheck, part1: bool) -> Result<Vec<FileIssue>> {
+    let mut found: BTreeSet<FileIssue> = header_issues(document, part1).into_iter().collect();
     if document.xref_layout_faulty() {
-        found.insert(issue("6.1.4", "The xref keyword or the first subsection header of a cross reference table is not set apart by one end-of-line marker"));
+        found.insert(issue("6.1.4", "The xref keyword or a subsection header of a cross reference table is not set apart by one end-of-line marker, or its two numbers by one space"));
     }
-    if let Ok(Object::Dictionary(catalog)) = document.catalog() {
+    if part1 && document.xref_uses_stream() {
+        found.insert(issue("6.1.4", "The file uses a cross reference stream"));
+    }
+    if let (false, Ok(Object::Dictionary(catalog))) = (part1, document.catalog()) {
         permissions_issues(document, &catalog, &mut found);
     }
     for id in document.all_object_ids() {
@@ -227,14 +270,35 @@ pub(crate) fn findings(document: &mut PdfDocument, cancel: &CancelCheck) -> Resu
         };
         // How a hex string was written is lost to the parsed object; the size
         // of a number, a string or a name is not, and `value_issues` reads it.
-        found.extend(lexical_issues(file_facts::take() & (file_facts::HEX_ODD | file_facts::HEX_BAD), "an object"));
+        found.extend(lexical_issues(file_facts::take() & (file_facts::HEX_ODD | file_facts::HEX_BAD), "an object", part1));
         let Some((object, facts)) = loaded else {
             continue;
         };
         if let Some(facts) = facts {
             object_issues(&facts, &mut found);
         }
-        value_issues(&object, &mut found, 0);
+        value_issues(&object, &mut found, 0, part1);
     }
     Ok(found.into_iter().collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn clauses(bits: u8, part1: bool) -> Vec<&'static str> {
+        lexical_issues(bits, "an object", part1).into_iter().map(|issue| issue.clause).collect()
+    }
+
+    #[test]
+    fn the_limits_of_part_one_are_its_own() {
+        // A string of 40000 bytes breaks the limit of part 2 and 3, not of part 1.
+        assert_eq!(clauses(file_facts::STRING_LENGTH, false), ["6.1.13"]);
+        assert!(clauses(file_facts::STRING_LENGTH, true).is_empty());
+        let huge = file_facts::STRING_LENGTH | file_facts::STRING_HUGE;
+        assert_eq!(clauses(huge, true), ["6.1.12"]);
+        // A real of more than 32767 is a limit of part 1 alone.
+        assert_eq!(clauses(file_facts::REAL_RANGE, true), ["6.1.12"]);
+        assert!(clauses(file_facts::REAL_RANGE, false).is_empty());
+    }
 }

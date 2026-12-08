@@ -870,6 +870,9 @@ pub struct DocumentEditor {
     /// Why only a full rewrite can write the staged edits: a fault of the
     /// source's own bytes that the edits promise to leave clean.
     rewrite_required: Option<&'static str>,
+    /// Whether a full save writes PDF 1.4 with a classic cross-reference table
+    /// and no object streams, as PDF/A-1 asks.
+    classic_layout: bool,
     // ── end pdf_manipulator patch ──
     /// Warnings collected during form flattening (e.g. widgets with no /AP stream)
     flatten_warnings: Vec<String>,
@@ -985,6 +988,7 @@ impl DocumentEditor {
             flatten_forms_pages: _,
             remove_acroform: _,
             rewrite_required: _,
+            classic_layout: _,
             flatten_warnings: _,
             embedded_files: _,
             modified_form_fields: _,
@@ -1345,6 +1349,7 @@ impl DocumentEditor {
             remove_acroform: false,
             // ── pdf_manipulator patch: a save that keeps the source's bytes cannot carry the edits ──
             rewrite_required: None,
+            classic_layout: false,
             // ── end pdf_manipulator patch ──
             flatten_warnings: Vec::new(),
             embedded_files: Vec::new(),
@@ -1405,6 +1410,7 @@ impl DocumentEditor {
             remove_acroform: false,
             // ── pdf_manipulator patch: a save that keeps the source's bytes cannot carry the edits ──
             rewrite_required: None,
+            classic_layout: false,
             // ── end pdf_manipulator patch ──
             flatten_warnings: Vec::new(),
             embedded_files: Vec::new(),
@@ -1469,6 +1475,7 @@ impl DocumentEditor {
             remove_acroform: false,
             // ── pdf_manipulator patch: a save that keeps the source's bytes cannot carry the edits ──
             rewrite_required: None,
+            classic_layout: false,
             // ── end pdf_manipulator patch ──
             flatten_warnings: Vec::new(),
             embedded_files: Vec::new(),
@@ -2814,6 +2821,14 @@ impl DocumentEditor {
         self.rewrite_required = Some(why);
     }
 
+    /// Makes every full save write PDF 1.4 with a classic cross-reference table
+    /// and no object streams, and an incremental save refuse: the layout
+    /// PDF/A-1 asks of a file.
+    pub(crate) fn require_classic_layout(&mut self) {
+        self.classic_layout = true;
+        self.rewrite_required = Some("a PDF/A-1 file has a classic cross-reference table, which only a full rewrite writes");
+    }
+
     /// Whether the staged edits only set form field values: what a
     /// certifying signature's DocMDP levels 2 and 3 allow. It fails
     /// closed: an object staged by an earlier save's form flush counts
@@ -4018,6 +4033,8 @@ impl DocumentEditor {
         use crate::host::deflate::{self, Encoding, MEMORY_STREAM};
         use crate::source::Counter;
 
+        // PDF/A-1 keeps the metadata stream unfiltered.
+        let deflate = deflate.filter(|_| !crate::host::plain_metadata::keeps_plain(&dict));
         const CHUNK: usize = 64 * 1024;
 
         /// How the data is written: as the source holds it, as an in-memory
@@ -5105,6 +5122,15 @@ impl DocumentEditor {
         // did, so the editor's next id is what it was before the save, whether
         // the save succeeded or failed.
         let next_object_id = self.next_object_id;
+        // PDF/A-1 has no object streams, no cross-reference stream and no filter on the metadata.
+        let _plain = self.classic_layout.then(crate::host::plain_metadata::enter);
+        let classic;
+        let options = if self.classic_layout && options.object_streams {
+            classic = SaveOptions { object_streams: false, ..options.clone() };
+            &classic
+        } else {
+            options
+        };
         // A source with no usable /ID, saved unencrypted, gets one made from
         // the bytes the save wrote, so the writer keeps their digest.
         let hash_output = options.encryption.is_none()
@@ -5240,6 +5266,8 @@ impl DocumentEditor {
         fn deflate_stream(obj: Object, level: u32) -> Object {
             use crate::host::deflate::{encoding, smaller, Encoding, MEMORY_STREAM};
             match obj {
+                // PDF/A-1 keeps the metadata stream unfiltered.
+                Object::Stream { dict, body } if crate::host::plain_metadata::keeps_plain(&dict) => Object::Stream { dict, body },
                 Object::Stream { mut dict, body } => {
                     let kind = encoding(&dict);
                     // A stream over MEMORY_STREAM is written by `write_stream_body`;
@@ -5309,6 +5337,8 @@ impl DocumentEditor {
         // ── end pdf_manipulator patch ──
         // ── pdf_manipulator patch: there is no PDF 1.8 or 1.9; PDF/A-2 and -3 are built on 1.7 ──
         let (major, minor) = if major == 1 && minor > 7 { (1, 7) } else { (major, minor) };
+        // PDF/A-1 is built on 1.4.
+        let (major, minor) = if self.classic_layout && (major, minor) > (1, 4) { (1, 4) } else { (major, minor) };
         // ── end pdf_manipulator patch ──
         write!(writer, "%PDF-{}.{}\n", major, minor)?;
         // Binary marker per spec (bytes > 127 to indicate binary content)

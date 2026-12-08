@@ -96,6 +96,8 @@ pub struct CrossRefTable {
     /// Whether a table the file holds has its `xref` keyword or its first
     /// subsection header set apart by anything but one end of line.
     pub(crate) layout_faulty: bool,
+    /// Whether the file holds a cross-reference stream (ISO 19005-1, 6.1.4).
+    pub(crate) uses_stream: bool,
     // ── end pdf_manipulator patch ──
 }
 
@@ -107,6 +109,7 @@ impl CrossRefTable {
             trailer: None,
             // ── pdf_manipulator patch: how a table is laid out in the file ──
             layout_faulty: false,
+            uses_stream: false,
             // ── end pdf_manipulator patch ──
         }
     }
@@ -180,6 +183,7 @@ impl CrossRefTable {
     pub fn merge_from(&mut self, other: CrossRefTable) {
         // ── pdf_manipulator patch: how a table is laid out in the file ──
         self.layout_faulty |= other.layout_faulty;
+        self.uses_stream |= other.uses_stream;
         // ── end pdf_manipulator patch ──
         // Add entries from other that don't exist in self
         for (obj_num, entry) in other.entries {
@@ -453,7 +457,12 @@ fn parse_xref_iterative<R: Read + Seek>(
             parse_traditional_xref(reader, actual_offset)?
         } else if trimmed.chars().next().is_some_and(|c| c.is_ascii_digit()) {
             match parse_xref_stream(reader, actual_offset) {
-                Ok(xref) => xref,
+                // ── pdf_manipulator patch: a cross-reference stream is told apart from a table ──
+                Ok(mut xref) => {
+                    xref.uses_stream = true;
+                    xref
+                },
+                // ── end pdf_manipulator patch ──
                 Err(e) => {
                     log::debug!("Failed to parse as xref stream: {}", e);
                     reader.seek(SeekFrom::Start(actual_offset))?;
@@ -511,7 +520,10 @@ fn parse_xref_iterative<R: Read + Seek>(
                 match find_actual_xref_offset(reader, stm_off)
                     .and_then(|actual| parse_xref_stream(reader, actual))
                 {
-                    Ok(stm_xref) => {
+                    // ── pdf_manipulator patch: a cross-reference stream is told apart from a table ──
+                    Ok(mut stm_xref) => {
+                        stm_xref.uses_stream = true;
+                        // ── end pdf_manipulator patch ──
                         log::debug!("Merged /XRefStm supplement at offset {}", stm_off);
                         match &mut result_xref {
                             Some(result) => result.merge_from(stm_xref),
@@ -618,6 +630,9 @@ fn parse_traditional_xref<R: Read + Seek>(reader: &mut R, offset: u64) -> Result
         if parts.len() != 2 {
             continue; // Skip malformed lines
         }
+        // ── pdf_manipulator patch: the two numbers are set apart by one space (ISO 19005, 6.1.4) ──
+        xref.layout_faulty |= line != format!("{} {}", parts[0], parts[1]);
+        // ── end pdf_manipulator patch ──
 
         let start_obj: u32 = parts[0].parse().map_err(|_| Error::InvalidXref)?;
         let count: u32 = parts[1].parse().map_err(|_| Error::InvalidXref)?;

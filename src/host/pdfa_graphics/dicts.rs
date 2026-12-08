@@ -208,6 +208,19 @@ impl Walk<'_> {
         .is_some_and(|mode| mode != "Normal" && mode != "Compatible");
         let soft_mask = dict.get("SMask").is_some_and(|mask| mask.as_name() != Some("None"));
         info.transparent = alpha("ca") || alpha("CA") || blend_changes || soft_mask;
+        // PDF/A-1 allows no transparency at all (6.4).
+        if self.part1 && fresh {
+            let not_opaque = |key: &str| number(dict.get(key)).is_some_and(|v| (v - 1.0).abs() > 1e-6);
+            if soft_mask {
+                self.raise(IssueKind::Graphics, "6.4", "An ExtGState dictionary contains an SMask other than None".into(), None);
+            }
+            if blend_changes {
+                self.raise(IssueKind::Graphics, "6.4", "An ExtGState dictionary contains a blend mode other than Normal or Compatible".into(), None);
+            }
+            if not_opaque("CA") || not_opaque("ca") {
+                self.raise(IssueKind::Graphics, "6.4", "An ExtGState dictionary contains a CA or ca value other than 1.0".into(), None);
+            }
+        }
         let flag = |key: &str| match dict.get(key) {
             Some(Object::Boolean(b)) => Some(*b),
             _ => None,
@@ -292,7 +305,11 @@ impl Walk<'_> {
         };
         let mask = matches!(dict.get("ImageMask"), Some(Object::Boolean(true)));
         self.image_dictionary(image, &dict, mask);
-        if dict.get("Filter").map(crate::object::extract_filter_names).unwrap_or_default().iter().any(|f| f == "JPXDecode") {
+        if self.part1 && dict.contains_key("SMask") {
+            self.raise(IssueKind::Graphics, "6.4", "An XObject dictionary contains the SMask key".into(), None);
+        }
+        // PDF/A-1 has no rule of its own for JPEG 2000 data.
+        if !self.part1 && dict.get("Filter").map(crate::object::extract_filter_names).unwrap_or_default().iter().any(|f| f == "JPXDecode") {
             self.jpx(image, dict.contains_key("ColorSpace"));
         }
     }
@@ -370,6 +387,9 @@ impl Walk<'_> {
         };
         if dict.get("Subtype").and_then(|o| o.as_name()) == Some("PS") {
             self.raise(IssueKind::PostScript, "6.2.9", "The document contains a PostScript XObject".into(), None);
+        }
+        if self.part1 && dict.contains_key("SMask") {
+            self.raise(IssueKind::Graphics, "6.4", "An XObject dictionary contains the SMask key".into(), None);
         }
         if dict.contains_key("Ref") {
             self.raise(IssueKind::Reference, "6.2.9", "The document contains a reference XObject".into(), None);
@@ -492,6 +512,9 @@ impl Walk<'_> {
             Some(Object::Array(names)) => names.iter().filter_map(|n| n.as_name().map(str::to_string)).collect(),
             _ => return,
         };
+        if self.part1 && names.len() > 8 {
+            self.raise(IssueKind::File, "6.1.12", "A DeviceN colour space has more than 8 components".into(), None);
+        }
         for name in &names {
             self.colorant_name(name, "a DeviceN");
         }

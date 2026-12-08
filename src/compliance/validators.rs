@@ -52,8 +52,31 @@ pub fn validate_xmp_metadata(
             )
             .with_clause("6.7.2"),
         );
+        // ── pdf_manipulator patch: PDF/A-1 holds the information dictionary to the packet, which does not exist yet ──
+        if level.xmp_part() == "1" {
+            let info = crate::host::pdfa_info::info_entries(document);
+            for message in crate::host::pdfa_info::XmpSide::default().mismatches(&info) {
+                result.add_error(ComplianceError::new(ErrorCode::InfoNotInXmp, message).with_clause("6.7.3"));
+            }
+        }
+        // ── end pdf_manipulator patch ──
         return Ok(());
     }
+
+    // ── pdf_manipulator patch: the metadata stream of PDF/A-1 has no Filter (6.7.2) ──
+    if level.xmp_part() == "1" {
+        let stream = match catalog_dict.get("Metadata") {
+            Some(Object::Reference(r)) => document.load_object(*r).ok(),
+            other => other.cloned(),
+        };
+        if matches!(&stream, Some(Object::Stream { dict, .. }) if dict.contains_key("Filter")) {
+            result.add_error(
+                ComplianceError::new(ErrorCode::InvalidXmpPacket, "The XMP metadata stream dictionary contains the Filter key")
+                    .with_clause("6.7.2"),
+            );
+        }
+    }
+    // ── end pdf_manipulator patch ──
 
     // Parse XMP metadata and check for PDF/A identification
     // ── pdf_manipulator patch: the properties are read as trees for the schema rules, the first of each name of the identification kept ──
@@ -106,11 +129,22 @@ pub fn validate_xmp_metadata(
             }
             // ── end pdf_manipulator patch ──
 
-            // ── pdf_manipulator patch: PDF/A-2 and -3 check the packet, its schemas and its properties ──
-            if level.xmp_part() != "1" {
+            // ── pdf_manipulator patch: PDF/A-1, -2 and -3 check the packet, its schemas and its properties ──
+            {
                 let mut checker = crate::host::xmp_validate::Checker::new(&xmp, &identification, level.xmp_part());
+                // PDF/A-1 holds the information dictionary to the packet (6.7.3).
+                let mut side = crate::host::pdfa_info::XmpSide::default();
                 // The second read hands over each property to be checked and let go.
-                let _ = XmpExtractor::extract_with_tree(document, &mut |property| checker.property(&property));
+                let _ = XmpExtractor::extract_with_tree(document, &mut |property| {
+                    checker.property(&property);
+                    side.property(&property);
+                });
+                if level.xmp_part() == "1" {
+                    let info = crate::host::pdfa_info::info_entries(document);
+                    for message in side.mismatches(&info) {
+                        result.add_error(ComplianceError::new(ErrorCode::InfoNotInXmp, message).with_clause("6.7.3"));
+                    }
+                }
                 for finding in checker.finish() {
                     use crate::host::xmp_validate::FindingKind;
                     let code = match finding.kind {
@@ -370,12 +404,12 @@ pub fn validate_colors(
 /// reports cancelled.
 pub fn validate_colors_cancellable(
     document: &mut PdfDocument,
-    _level: PdfALevel,
+    level: PdfALevel,
     result: &mut ValidationResult,
     cancel: &crate::cancel::CancelCheck,
 ) -> Result<()> {
     use crate::host::pdfa_graphics::IssueKind;
-    for issue in crate::host::pdfa_graphics::check(document, cancel)? {
+    for issue in crate::host::pdfa_graphics::check(document, cancel, level.xmp_part() == "1")? {
         let code = match issue.kind {
             IssueKind::DeviceColour => ErrorCode::DeviceColorWithoutIntent,
             IssueKind::MissingIntent => ErrorCode::MissingOutputIntent,
@@ -399,11 +433,11 @@ pub fn validate_colors_cancellable(
 /// with the cancelled error once `cancel` reports cancelled.
 pub fn validate_file_bytes_cancellable(
     document: &mut PdfDocument,
-    _level: PdfALevel,
+    level: PdfALevel,
     result: &mut ValidationResult,
     cancel: &crate::cancel::CancelCheck,
 ) -> Result<()> {
-    for found in crate::host::pdfa_file::findings(document, cancel)? {
+    for found in crate::host::pdfa_file::findings(document, cancel, level.xmp_part() == "1")? {
         result.add_error(ComplianceError::new(ErrorCode::InvalidFileStructure, found.message).with_clause(found.clause));
     }
     Ok(())
